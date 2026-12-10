@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This changelog is automatically maintained by [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/). Do not edit the versioned sections manually.
 
+## [1.11.0](https://github.com/locus313/github-api-scripts/compare/v1.10.0...v1.11.0) (2026-12-10)
+
+
+### Features
+
+* **reporting:** add enterprise license reports by department ([#73](https://github.com/locus313/github-api-scripts/issues/73)) ([99cf81d](https://github.com/locus313/github-api-scripts/commit/99cf81d8b5cc7878a0ea334b07fe2e8f39954e39))
+
 ## [1.10.0](https://github.com/locus313/github-api-scripts/compare/v1.9.0...v1.10.0) (2026-11-13)
 
 
