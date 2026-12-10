@@ -5,6 +5,7 @@
 **/reports/*.csv
 **/reports/*.txt
 **/reports/*.html
+**/reports/*.json
 **/reports/*.pdf
 
 # Monthly issues report output

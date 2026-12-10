@@ -31,6 +31,7 @@
 # SCIM-provisioned like Enterprise Managed Users, so the seats endpoint often
 # has no email for them): seat email → consumed-licenses verified email
 # (works for both account types) → UPN derived from login + --upn-domain.
+# Retries the derived UPN when a supplied email does not match a directory user.
 #
 # AI credit pool — credits per assigned seat (GitHub usage-based billing, 2026):
 #   Copilot Business  : 1,900 standard  |  3,000 promo (Jun 1 – Sep 1, 2026)
@@ -64,6 +65,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib/github-common.sh
 source "${SCRIPT_DIR}/../../lib/github-common.sh"
+# shellcheck source=../../lib/github-directory.sh
+source "${SCRIPT_DIR}/../../lib/github-directory.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 GITHUB_ENTERPRISE="${GITHUB_ENTERPRISE:-}"
@@ -81,20 +84,6 @@ NO_BUDGETS=false
 GRAPH_TOKEN=""
 ENTRA_ENABLED=false
 JUMPCLOUD_ENABLED=false
-
-# ── Derive UPN from GitHub login when no email is available ─────────────────
-# Pattern: 'john_example' + domain 'example.com'  →  'john@example.com'
-# Strips everything from the last underscore onwards, then appends @domain.
-derive_upn() {
-    local login="$1" domain="$2"
-    if [[ -z "$domain" ]]; then
-        echo "$login"
-        return
-    fi
-    # Remove trailing _{anything} suffix (last underscore and everything after)
-    local user="${login%_*}"
-    echo "${user}@${domain}"
-}
 
 # ── Plan → monthly AI credits contributed to the enterprise pool per seat ─────
 # Credits are pooled — not individual user buckets.
@@ -137,8 +126,9 @@ $JUMPCLOUD_API_KEY is set, otherwise Entra is attempted via az CLI.
 
 Options:
   -e, --enterprise SLUG  GitHub Enterprise slug  (or $GITHUB_ENTERPRISE)
-  -d, --upn-domain DOM   Email domain for directory lookup when GitHub carries
-                         no email address  (or $UPN_DOMAIN, e.g. example.com)
+  -d, --upn-domain DOM   Actual directory UPN domain for missing or unmatched
+                         email addresses (or $UPN_DOMAIN, e.g. example.com).
+                         This can differ from the user mail domain.
                          Login 'john_example' + domain 'example.com' → john@example.com
                          The tenant ID is auto-resolved from this domain via
                          OIDC discovery, so --entra-tenant is rarely needed.
@@ -192,58 +182,7 @@ if [[ -z "$OUTPUT_CSV" ]]; then
     OUTPUT_CSV="${REPORT_DIR}/copilot-report-$(date +%Y%m%d).csv"
 fi
 
-# ── JumpCloud takes priority over Entra when its API key is available ────────
-if [[ "$NO_JUMPCLOUD" != "true" && -n "$JUMPCLOUD_API_KEY" ]]; then
-    JUMPCLOUD_ENABLED=true
-    print_status "JumpCloud API key found — using JumpCloud for department enrichment."
-    [[ "$NO_ENTRA" != "true" ]] && \
-        print_status "Entra ID lookup skipped (JumpCloud takes priority when both are configured)."
-fi
-
-# ── Acquire Microsoft Graph token via az CLI ──────────────────────────────────
-if [[ "$JUMPCLOUD_ENABLED" == "true" ]]; then
-    :   # JumpCloud already selected above; Entra is skipped entirely.
-elif [[ "$NO_ENTRA" == "true" ]]; then
-    print_warning "Entra ID lookup disabled (--no-entra). Department column will be N/A."
-elif ! command -v az &>/dev/null; then
-    print_warning "az CLI is not installed — department/division grouping will be skipped."
-    print_warning "Install the Azure CLI and run 'az login' to enable Entra ID enrichment, or pass --no-entra."
-elif az account show &>/dev/null 2>&1; then
-    # Auto-resolve tenant ID from UPN domain via OIDC discovery when not explicitly set.
-    # GET https://login.microsoftonline.com/{domain}/.well-known/openid-configuration
-    # returns an issuer like https://sts.windows.net/{tenant-id}/ — extract the GUID.
-    if [[ -z "$ENTRA_TENANT" && -n "$UPN_DOMAIN" ]]; then
-        _resolved_tenant=$(curl -sf \
-            "https://login.microsoftonline.com/${UPN_DOMAIN}/.well-known/openid-configuration" \
-            2>/dev/null \
-            | jq -r '.issuer // empty' \
-            | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}') || true
-        if [[ -n "$_resolved_tenant" ]]; then
-            ENTRA_TENANT="$_resolved_tenant"
-            print_status "Auto-resolved Entra tenant '${ENTRA_TENANT}' from domain '${UPN_DOMAIN}'."
-        else
-            print_warning "Could not resolve tenant from domain '${UPN_DOMAIN}' — using default az tenant."
-        fi
-    fi
-    print_status "Acquiring Microsoft Graph token via az CLI..."
-    GRAPH_TOKEN=$(az account get-access-token \
-        --resource https://graph.microsoft.com \
-        ${ENTRA_TENANT:+--tenant "$ENTRA_TENANT"} \
-        --query accessToken -o tsv 2>/dev/null) || true
-    if [[ -n "$GRAPH_TOKEN" ]]; then
-        ENTRA_ENABLED=true
-        [[ -n "$ENTRA_TENANT" ]] && print_status "Graph token acquired (tenant: ${ENTRA_TENANT})." \
-                                  || print_status "Graph token acquired."
-    else
-        print_warning "az is logged in but could not get a Graph token — department lookup disabled."
-        print_warning "Ensure your account has User.Read.All permission in the target tenant."
-        [[ -z "$ENTRA_TENANT" ]] && \
-            print_warning "If you have multiple tenants, try: --entra-tenant <TENANT_ID>"
-    fi
-else
-    print_warning "az CLI is not logged in — department/division grouping will be skipped."
-    print_warning "Run 'az login' to enable Entra ID enrichment, or pass --no-entra."
-fi
+initialize_directory
 # fetch_usage_ndjson REPORT_PATH
 # Calls the new usage metrics API (which returns signed download_links to NDJSON
 # files rather than inline JSON), downloads each file, and emits one NDJSON
@@ -288,101 +227,6 @@ fetch_license_emails() {
     done < <(gh_api_paginate "/enterprises/${slug}/consumed-licenses" '.users[]' \
         | jq -r '[.github_com_login, (.github_com_verified_domain_emails[0] // "")] | @tsv')
     return 0   # the read loop's own exit status is always nonzero at EOF; ignore it
-}
-
-# ── Microsoft Graph helpers ───────────────────────────────────────────────────
-declare -A _GRAPH_CACHE=()
-
-# graph_user_info EMAIL_OR_UPN
-# Returns JSON: {department, jobTitle, displayName, mail}
-graph_user_info() {
-    local query="$1"
-
-    if [[ "$ENTRA_ENABLED" != "true" || -z "$query" ]]; then
-        echo '{"department":"N/A","jobTitle":"","displayName":"","mail":""}'
-        return
-    fi
-
-    if [[ -n "${_GRAPH_CACHE[$query]+_}" ]]; then
-        echo "${_GRAPH_CACHE[$query]}"
-        return
-    fi
-
-    # Use curl with the explicit GRAPH_TOKEN for reliable auth and proper URL encoding.
-    local resp
-    resp=$(curl -sfG \
-        -H "Authorization: Bearer ${GRAPH_TOKEN}" \
-        -H "ConsistencyLevel: eventual" \
-        --data-urlencode "\$filter=mail eq '${query}' or userPrincipalName eq '${query}'" \
-        --data-urlencode "\$select=displayName,department,jobTitle,mail,userPrincipalName" \
-        "https://graph.microsoft.com/v1.0/users" \
-        2>/dev/null) || resp='{"value":[]}'
-
-    local result
-    result=$(echo "$resp" | jq -c '
-        .value[0] // {} |
-        {
-            department:  (.department  // "Unknown"),
-            jobTitle:    (.jobTitle    // ""),
-            displayName: (.displayName // ""),
-            mail:        (.mail        // "")
-        }' 2>/dev/null) || result=""
-    [[ -z "$result" ]] && result='{"department":"Unknown","jobTitle":"","displayName":"","mail":""}'
-
-    _GRAPH_CACHE["$query"]="$result"
-    echo "$result"
-}
-
-# ── JumpCloud helpers ─────────────────────────────────────────────────────────
-declare -A _JUMPCLOUD_CACHE=()
-
-# jumpcloud_user_info EMAIL_OR_UPN
-# Returns JSON: {department, jobTitle, displayName, mail}
-jumpcloud_user_info() {
-    local query="$1"
-
-    if [[ "$JUMPCLOUD_ENABLED" != "true" || -z "$query" ]]; then
-        echo '{"department":"N/A","jobTitle":"","displayName":"","mail":""}'
-        return
-    fi
-
-    if [[ -n "${_JUMPCLOUD_CACHE[$query]+_}" ]]; then
-        echo "${_JUMPCLOUD_CACHE[$query]}"
-        return
-    fi
-
-    local resp
-    resp=$(curl -sfG \
-        -H "x-api-key: ${JUMPCLOUD_API_KEY}" \
-        -H "Accept: application/json" \
-        --data-urlencode "filter=email:\$eq:${query}" \
-        "https://console.jumpcloud.com/api/systemusers" \
-        2>/dev/null) || resp='{"results":[]}'
-
-    local result
-    result=$(echo "$resp" | jq -c '
-        .results[0] // {} |
-        {
-            department:  (.department // "Unknown"),
-            jobTitle:    (.jobTitle   // ""),
-            displayName: ([.firstname, .lastname] | map(select(. != null and . != "")) | join(" ")),
-            mail:        (.email      // "")
-        }' 2>/dev/null) || result=""
-    [[ -z "$result" ]] && result='{"department":"Unknown","jobTitle":"","displayName":"","mail":""}'
-
-    _JUMPCLOUD_CACHE["$query"]="$result"
-    echo "$result"
-}
-
-# enrich_user_info EMAIL_OR_UPN
-# Dispatches to whichever directory provider is enabled (JumpCloud takes
-# priority; see provider-selection block above). Neither enabled → N/A stub.
-enrich_user_info() {
-    if [[ "$JUMPCLOUD_ENABLED" == "true" ]]; then
-        jumpcloud_user_info "$1"
-    else
-        graph_user_info "$1"
-    fi
 }
 
 # ── Fetch seats ───────────────────────────────────────────────────────────────
@@ -654,7 +498,12 @@ while IFS= read -r seat; do
         lookup="$login"
     fi
 
-    user_info=$(enrich_user_info "$lookup")
+    fallback_upn=""
+    [[ -z "$UPN_DOMAIN" ]] || fallback_upn=$(derive_upn "$login" "$UPN_DOMAIN")
+    user_info=$(enrich_user_info "$lookup" "$fallback_upn")
+    if [[ "$(jq -r '.lookup_source' <<< "$user_info")" == upn_fallback ]]; then
+        lookup="$fallback_upn"
+    fi
     dept=$(  echo "$user_info" | jq -r '.department  // "Unknown"' 2>/dev/null)
     [[ -z "$dept" ]] && dept="Unknown"
     title=$( echo "$user_info" | jq -r '.jobTitle    // ""')

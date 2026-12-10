@@ -1,0 +1,97 @@
+name: 'Enterprise License Report'
+description: 'Generate self-contained HTML, JSON, and text reports of Enterprise and Security licenses by department with billing evidence'
+inputs:
+  github-token:
+    description: 'Enterprise admin classic PAT with read:enterprise and manage_billing:enterprise. Cannot be the built-in GITHUB_TOKEN.'
+    required: true
+  enterprise:
+    description: 'GitHub Enterprise slug'
+    required: true
+  billing-month:
+    description: 'Billing evidence month, YYYY-MM (empty means previous calendar month)'
+    required: false
+    default: ''
+  report-dir:
+    description: 'Directory for HTML, JSON, and text reports'
+    required: false
+    default: './reports'
+  api-url-prefix:
+    description: 'GitHub API base URL'
+    required: false
+    default: 'https://api.github.com'
+  upn-domain:
+    description: 'Actual directory UPN domain for fallback after missing or unmatched email; may differ from the mail domain (e.g. example.com)'
+    required: false
+    default: ''
+  entra-tenant:
+    description: 'Entra tenant override; otherwise discovered from upn-domain or the active az tenant'
+    required: false
+    default: ''
+  jumpcloud-api-key:
+    description: 'JumpCloud admin API key; enables JumpCloud instead of Entra enrichment'
+    required: false
+    default: ''
+  no-entra:
+    description: 'Skip Entra enrichment'
+    required: false
+    default: 'false'
+  no-jumpcloud:
+    description: 'Skip JumpCloud enrichment'
+    required: false
+    default: 'false'
+  brand-logo:
+    description: 'Path to a PNG, JPEG, GIF, or SVG logo embedded in the HTML report'
+    required: false
+    default: ''
+  brand-name:
+    description: 'Wordmark text shown above the report title'
+    required: false
+    default: ''
+  brand-title:
+    description: 'HTML report title (default: Enterprise license report)'
+    required: false
+    default: ''
+  brand-color:
+    description: 'Hex accent color such as #0969da for headings and the first chart color'
+    required: false
+    default: ''
+  brand-footer:
+    description: 'Extra line of text in the HTML report footer'
+    required: false
+    default: ''
+  brand-palette:
+    description: 'Comma-separated hex colors replacing the chart palette'
+    required: false
+    default: ''
+  brand-css:
+    description: 'Path to a CSS file applied after the default report styles'
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Generate license report
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GITHUB_ENTERPRISE: ${{ inputs.enterprise }}
+        BILLING_MONTH: ${{ inputs.billing-month }}
+        REPORT_DIR: ${{ inputs.report-dir }}
+        API_URL_PREFIX: ${{ inputs.api-url-prefix }}
+        UPN_DOMAIN: ${{ inputs.upn-domain }}
+        ENTRA_TENANT: ${{ inputs.entra-tenant }}
+        JUMPCLOUD_API_KEY: ${{ inputs.jumpcloud-api-key }}
+        NO_ENTRA_INPUT: ${{ inputs.no-entra }}
+        NO_JUMPCLOUD_INPUT: ${{ inputs.no-jumpcloud }}
+        BRAND_LOGO: ${{ inputs.brand-logo }}
+        BRAND_NAME: ${{ inputs.brand-name }}
+        BRAND_TITLE: ${{ inputs.brand-title }}
+        BRAND_COLOR: ${{ inputs.brand-color }}
+        BRAND_FOOTER: ${{ inputs.brand-footer }}
+        BRAND_PALETTE: ${{ inputs.brand-palette }}
+        BRAND_CSS: ${{ inputs.brand-css }}
+      run: |
+        ARGS=()
+        [[ "${NO_ENTRA_INPUT}" != "true" ]] || ARGS+=(--no-entra)
+        [[ "${NO_JUMPCLOUD_INPUT}" != "true" ]] || ARGS+=(--no-jumpcloud)
+        "${{ github.action_path }}/github-enterprise-license-report.sh" "${ARGS[@]}"

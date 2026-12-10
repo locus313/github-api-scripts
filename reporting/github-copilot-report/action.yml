@@ -8,7 +8,7 @@ inputs:
     description: 'GitHub Enterprise slug'
     required: true
   upn-domain:
-    description: 'Email domain for directory lookup when GitHub carries no email address (e.g. example.com)'
+    description: 'Actual directory UPN domain for fallback after missing or unmatched email; may differ from the mail domain (e.g. example.com)'
     required: false
     default: ''
   entra-tenant:
