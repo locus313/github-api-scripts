@@ -44,6 +44,8 @@
 # Requirements:
 #   - curl
 #   - jq
+#   - cat, dirname
+#   - base64, tr (when BRAND_LOGO is set)
 #   - Chrome/Chromium or wkhtmltopdf (optional, for the PDF)
 # =============================================================================
 
@@ -52,6 +54,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib/github-common.sh
 source "${SCRIPT_DIR}/../../lib/github-common.sh"
+# shellcheck source=../../lib/github-report-branding.sh
+source "${SCRIPT_DIR}/../../lib/github-report-branding.sh"
 
 ### GLOBAL VARIABLES
 GITHUB_TOKEN=${GITHUB_TOKEN:-''}
@@ -59,13 +63,6 @@ GITHUB_ENTERPRISE=${GITHUB_ENTERPRISE:-''}
 MONTHS=${MONTHS:-3}
 ORGS=${ORGS:-''}
 REPORT_DIR=${REPORT_DIR:-./reports}
-BRAND_LOGO=${BRAND_LOGO:-''}
-BRAND_NAME=${BRAND_NAME:-''}
-BRAND_TITLE=${BRAND_TITLE:-''}
-BRAND_COLOR=${BRAND_COLOR:-''}
-BRAND_FOOTER=${BRAND_FOOTER:-''}
-BRAND_PALETTE=${BRAND_PALETTE:-''}
-BRAND_CSS=${BRAND_CSS:-''}
 API_URL_PREFIX=${API_URL_PREFIX:-'https://api.github.com'}
 BILLING_API_VERSION='2026-03-10'
 NO_PDF=false
@@ -110,35 +107,7 @@ validate_slug "${GITHUB_ENTERPRISE}" "GITHUB_ENTERPRISE"
 if ! [[ "${MONTHS}" =~ ^[0-9]+$ ]] || (( MONTHS < 1 || MONTHS > 24 )); then
   err "MONTHS must be a whole number between 1 and 24"
 fi
-if [[ -n "${BRAND_COLOR}" && ! "${BRAND_COLOR}" =~ ^#[0-9a-fA-F]{6}$ ]]; then
-  err "BRAND_COLOR must be a hex color such as #0969da"
-fi
-PALETTE_JSON='[]'
-if [[ -n "${BRAND_PALETTE}" ]]; then
-  [[ "${BRAND_PALETTE}" =~ ^#[0-9a-fA-F]{6}(,#[0-9a-fA-F]{6})*$ ]] \
-    || err "BRAND_PALETTE must be comma-separated hex colors such as #0969da,#1a7f37"
-  PALETTE_JSON="$(jq -cn --arg p "${BRAND_PALETTE}" '$p | split(",")')"
-fi
-CSS_TEXT=''
-if [[ -n "${BRAND_CSS}" ]]; then
-  [[ -f "${BRAND_CSS}" ]] || err "BRAND_CSS file not found: ${BRAND_CSS}"
-  CSS_TEXT="$(cat "${BRAND_CSS}")"
-  # Prevents the stylesheet from closing the style element
-  [[ "${CSS_TEXT}" != *"</"* ]] || err "BRAND_CSS must not contain markup"
-fi
-LOGO_URI=''
-if [[ -n "${BRAND_LOGO}" ]]; then
-  [[ -f "${BRAND_LOGO}" ]] || err "BRAND_LOGO file not found: ${BRAND_LOGO}"
-  case "$(printf '%s' "${BRAND_LOGO}" | tr '[:upper:]' '[:lower:]')" in
-    *.png) LOGO_MIME=image/png ;;
-    *.jpg|*.jpeg) LOGO_MIME=image/jpeg ;;
-    *.gif) LOGO_MIME=image/gif ;;
-    *.svg) LOGO_MIME=image/svg+xml ;;
-    *) err "BRAND_LOGO must be a .png, .jpg, .gif or .svg file" ;;
-  esac
-  require_command base64
-  LOGO_URI="data:${LOGO_MIME};base64,$(base64 < "${BRAND_LOGO}" | tr -d '\n')"
-fi
+prepare_report_branding
 require_command curl
 require_command jq
 require_env_var GITHUB_TOKEN
@@ -327,12 +296,12 @@ def esc: tostring | @html;
   def stacked:
     ([($totals | max), 1] | max) as $mx
     | (1020 / $n) as $band
-    | [ "<svg role=\"img\" aria-labelledby=\"c1t c1d\" viewBox=\"0 0 1100 340\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\">",
+    | [ "<svg role=\"img\" class=\"report-chart\" aria-labelledby=\"c1t c1d\" viewBox=\"0 0 1100 340\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\">",
         "<title id=\"c1t\">Monthly net cost by billing product</title>",
         "<desc id=\"c1d\">Stacked bars of net cost per month. Totals: \([range(0; $n) as $i | "\(mlabel($i)) \($totals[$i] | money)"] | join(", "))</desc>",
         ( (0, 0.25, 0.5, 0.75, 1) as $f
           | (290 - $f * 275 | n) as $y
-          | "<line x1=\"70\" x2=\"1090\" y1=\"\($y)\" y2=\"\($y)\" stroke=\"#ddd\"/><text x=\"64\" y=\"\($y + 4)\" text-anchor=\"end\" font-size=\"11\">\($f * $mx | money)</text>" ),
+          | "<line class=\"report-chart-grid\" x1=\"70\" x2=\"1090\" y1=\"\($y)\" y2=\"\($y)\" stroke=\"#ddd\"/><text x=\"64\" y=\"\($y + 4)\" text-anchor=\"end\" font-size=\"11\">\($f * $mx | money)</text>" ),
         ( range(0; $n) as $i
           | (70 + $i * $band + $band * 0.2 | n) as $x
           | ($band * 0.6 | n) as $w
@@ -341,7 +310,7 @@ def esc: tostring | @html;
                 | ([$prods[:$j][].series[$i]] | add // 0) as $cum
                 | ($p.series[$i] / $mx * 275 | n) as $h
                 | (290 - ($cum + $p.series[$i]) / $mx * 275 | n) as $y
-                | "<rect x=\"\($x)\" y=\"\($y)\" width=\"\($w)\" height=\"\($h)\" fill=\"\(color($j))\"><title>\($p.product | esc), \(mlabel($i)): \($p.series[$i] | money)</title></rect>" ),
+                | "<rect class=\"report-chart-bar\" x=\"\($x)\" y=\"\($y)\" width=\"\($w)\" height=\"\($h)\" fill=\"\(color($j))\"><title>\($p.product | esc), \(mlabel($i)): \($p.series[$i] | money)</title></rect>" ),
               "<text x=\"\($x + $w / 2 | n)\" y=\"310\" text-anchor=\"middle\" font-size=\"11\">\(mlabel($i))</text>" ) ),
         "</svg>"
       ] | join("");
@@ -353,9 +322,9 @@ def esc: tostring | @html;
     ([($p.series | max), 1] | max) as $mx
     | (440 / ([$n - 1, 1] | max)) as $step
     | [ range(0; $n) as $i | [(60 + $i * $step | n), (122 - $p.series[$i] / $mx * 110 | n)] ] as $pts
-    | "<figure><svg role=\"img\" aria-labelledby=\"l\($j)t\" viewBox=\"0 0 520 150\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\">"
+    | "<figure class=\"report-chart-frame\"><svg role=\"img\" class=\"report-chart\" aria-labelledby=\"l\($j)t\" viewBox=\"0 0 520 150\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\">"
       + "<title id=\"l\($j)t\">\($p.product | esc) net cost per month: \([range(0; $n) as $i | "\(mlabel($i)) \($p.series[$i] | money)"] | join(", "))</title>"
-      + "<line x1=\"60\" x2=\"500\" y1=\"122\" y2=\"122\" stroke=\"#999\"/>"
+      + "<line class=\"report-chart-axis\" x1=\"60\" x2=\"500\" y1=\"122\" y2=\"122\" stroke=\"#999\"/>"
       + "<text x=\"56\" y=\"16\" text-anchor=\"end\" font-size=\"10\">\($mx | money)</text><text x=\"56\" y=\"122\" text-anchor=\"end\" font-size=\"10\">$0.00</text>"
       + "<polyline fill=\"none\" stroke=\"\(color($j))\" stroke-width=\"2\" points=\"\([$pts[] | "\(.[0]),\(.[1])"] | join(" "))\"/>"
       + ([ $pts[] | "<circle cx=\"\(.[0])\" cy=\"\(.[1])\" r=\"3\" fill=\"\(color($j))\"/>" ] | join(""))
@@ -365,15 +334,15 @@ def esc: tostring | @html;
   def growth:
     ([$prods[] | select(.change != null)] | sort_by(-.change)) as $g
     | ([$g[].change | fabs] | max // 0 | if . == 0 then 1 else . end) as $mx
-    | "<svg role=\"img\" aria-labelledby=\"gt\" viewBox=\"0 0 1100 \(($g | length) * 28 + 10)\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\">"
+    | "<svg role=\"img\" class=\"report-chart\" aria-labelledby=\"gt\" viewBox=\"0 0 1100 \(($g | length) * 28 + 10)\" width=\"100%\" xmlns=\"http://www.w3.org/2000/svg\">"
       + "<title id=\"gt\">Change in monthly net cost, \($complete[0]) to \($complete[-1]), by billing product</title>"
       + ([ $g | to_entries[] | .key as $k | .value as $p
            | ($p.change | fabs / $mx * 380 | n) as $w
            | (if $p.change >= 0 then 500 else 500 - $w end) as $x
            | "<text x=\"10\" y=\"\($k * 28 + 20)\" font-size=\"12\">\($p.product | esc)</text>"
-             + "<rect x=\"\($x)\" y=\"\($k * 28 + 6)\" width=\"\($w)\" height=\"18\" fill=\"\(if $p.change >= 0 then "#d62728" else "#2ca02c" end)\"/>"
+             + "<rect class=\"report-growth-\(if $p.change >= 0 then "increase" else "decrease" end)\" x=\"\($x)\" y=\"\($k * 28 + 6)\" width=\"\($w)\" height=\"18\" fill=\"\(if $p.change >= 0 then "#d62728" else "#2ca02c" end)\"/>"
              + "<text x=\"\(if $p.change >= 0 then $x + $w + 6 else $x - 6 end)\" y=\"\($k * 28 + 20)\" font-size=\"12\" text-anchor=\"\(if $p.change >= 0 then "start" else "end" end)\">\(if $p.change >= 0 then "+" else "" end)\($p.change | money)</text>" ] | join(""))
-      + "<line x1=\"500\" x2=\"500\" y1=\"0\" y2=\"\(($g | length) * 28 + 10)\" stroke=\"#666\"/></svg>";
+      + "<line class=\"report-chart-axis\" x1=\"500\" x2=\"500\" y1=\"0\" y2=\"\(($g | length) * 28 + 10)\" stroke=\"#666\"/></svg>";
 
   def card($n; $l): "<div class=\"card\"><div class=\"n\">\($n)</div><div class=\"l\">\($l | esc)</div></div>";
   def cards:
@@ -389,7 +358,7 @@ def esc: tostring | @html;
   def th($t): "<th scope=\"col\">\($t)</th>";
   def td($t): "<td>\($t)</td>";
   def summary_table:
-    "<table><caption>Net cost by billing product</caption><thead><tr>"
+    "<div class=\"table-wrap\" role=\"region\" aria-label=\"Net cost by billing product\" tabindex=\"0\"><table><caption>Net cost by billing product</caption><thead><tr>"
     + ([th("Billing product")] + [$ms[] | th(.)] + [th("Total net"), th("Change"), th("Change %"), th("Trend")] | join(""))
     + "</tr></thead><tbody>"
     + ([ $prods[] | "<tr><th scope=\"row\">\(.product | esc)</th>"
@@ -398,7 +367,7 @@ def esc: tostring | @html;
          + td(.pct | pct)
          + td(if .change == null then "n/a" elif .change > 0 then "Grew" elif .change < 0 then "Shrank" else "Flat" end) + "</tr>" ] | join(""))
     + "<tr><th scope=\"row\">Total</th>" + ([$totals[] | td(money)] | join("")) + td(([$prods[].net] | add) | money) + "<td></td><td></td><td></td></tr>"
-    + "</tbody></table>";
+    + "</tbody></table></div>";
 
   ([$prods[].net] | add // 0) as $grand
   | def top_table($kind; $label; $caption):
@@ -407,20 +376,20 @@ def esc: tostring | @html;
                       series: [$ms[] as $m | [$g[] | select(.month == $m) | .net] | add // 0]})
      | sort_by(-.net) | .[:10]) as $t
     | if ($t | length) == 0 then "" else
-      "<table><caption>\($caption)</caption><thead><tr>"
+      "<div class=\"table-wrap\" role=\"region\" aria-label=\"\($caption | esc)\" tabindex=\"0\"><table><caption>\($caption)</caption><thead><tr>"
       + ([th($label)] + [$ms[] | th(.)] + [th("Total net"), th("Share of total")] | join(""))
       + "</tr></thead><tbody>"
       + ([ $t[] | "<tr><th scope=\"row\">\(.name | esc)</th>"
            + ([.series[] | td(money)] | join(""))
            + td(.net | money) + td(if $grand > 0 then .net / $grand * 100 else null end | pct) + "</tr>" ] | join(""))
-      + "</tbody></table>" end;
+      + "</tbody></table></div>" end;
 
   def uname: {"user-months": "seats", "usermonths": "seats", "ai-units": "AI units", "minutes": "minutes",
                "gigabyte-hours": "GB-hours", "gigabytes": "GB"}[ascii_downcase] // .;
   # money rounds to cents, which would turn $0.008 per minute into $0.01
   def uprice: if . < 1 then "$\(.)" else money end;
   def sku_table($p):
-    "<h3>\($p.product | esc)</h3><table><caption>\($p.product | esc) net cost by SKU per month, with billed quantity and unit price, and window totals</caption><thead><tr>"
+    "<h3>\($p.product | esc)</h3><div class=\"table-wrap\" role=\"region\" aria-label=\"\($p.product | esc) net cost by SKU\" tabindex=\"0\"><table><caption>\($p.product | esc) net cost by SKU per month, with billed quantity and unit price, and window totals</caption><thead><tr>"
     + ([th("SKU")] + [$ms[] | th(.)] + [th("Gross"), th("Discount"), th("Total net")] | join(""))
     + "</tr></thead><tbody>"
     + ([ $rows | map(select(.product == $p.product)) | group_by(.sku)
@@ -432,13 +401,13 @@ def esc: tostring | @html;
          | "<tr><th scope=\"row\">\(.sku as $c | ($c | sname) as $s | if $s then "\($s | esc) <small>\($c | esc)</small>" else ($c | esc) end)</th>"
            + ([.series[] | td((.net | money) + (if (.qty // 0) > 0 and .price != null then "<small>\(.qty | qty) \(.unit | uname | esc) × \(.price | uprice)</small>" else "" end))] | join(""))
            + "\(td(.gross | money))\(td(.discount | money))\(td(.net | money))</tr>" ] | join(""))
-    + "</tbody></table>";
+    + "</tbody></table></div>";
 
   def explained:
     [ $prods[] | (.product | pdesc) as $d | select($d) | "<dt>\(.product | esc)</dt><dd>\($d | esc)</dd>" ]
     | if length == 0 then "" else "<h2>What each billing product covers</h2><dl class=\"products\">" + join("") + "</dl>" end;
 
-  ([ "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>\($heading | esc)</title>",
+  ([ "<!DOCTYPE html><html lang=\"en\" class=\"report report--billing\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>\($heading | esc)</title>",
      "<style>body{font-family:sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1f2328}h1,h2,h3{color:\(if $color == "" then "#1f2328" else $color end)}header p{margin:0}table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:.85rem}caption{text-align:left;font-weight:bold;margin-bottom:.4rem}th,td{border:1px solid #d0d7de;padding:.3rem .5rem;text-align:right}th[scope=row],thead th:first-child{text-align:left}thead th{background:#f6f8fa}.legend{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:.3rem 1rem}.legend span{display:inline-block;width:.8rem;height:.8rem;margin-right:.3rem}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:1rem}figure{margin:0}figure svg{display:block;max-width:100%;height:auto}figcaption{text-align:center;font-size:.85rem}section{break-inside:avoid}@media print{body{margin:0}}\(if $color == "" then "" else ":root{--brand:\($color)}" end)\(".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.75rem;margin:1rem 0}.card{border:1px solid #d0d7de;border-radius:6px;padding:.6rem .8rem}.card .n{font-size:1.5rem;font-weight:bold}.card .l{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em}.chart{margin:0}.brand{display:flex;align-items:center;gap:.6rem;font-weight:600;letter-spacing:.3em;text-transform:uppercase}.brand img{height:2rem}.eyebrow{margin-top:1rem;font-size:.75rem;font-weight:600;letter-spacing:.15em;text-transform:uppercase}header h1{margin:.3rem 0}.note{border-left:4px solid #d0d7de;background:#f6f8fa;padding:.6rem 1rem;margin:1rem 0}.note p{margin:.3rem 0}.products dt{font-weight:bold;margin-top:.5rem}.products dd{margin:0}th small,td small{display:block;font-weight:normal;opacity:.7}td small{font-size:.75rem}")</style>\(if $css == "" then "" else "<style>\($css)</style>" end)</head><body>",
      "<header>",
      (if $logo != "" or $name != "" then "<div class=\"brand\">\(if $logo != "" then "<img class=\"logo\" src=\"\($logo)\" alt=\"\">" else "" end)\($name | esc)</div>" else "" end),
@@ -450,9 +419,9 @@ def esc: tostring | @html;
      (if ([$prods[].product | ascii_downcase | select(test("^ghec$|enterprise|licen[cs]e"))] | length) == 0
       then "<p><strong>Enterprise Cloud licence seats:</strong> not available from the billing API for this enterprise.</p>" else "" end),
      "</div>", explained,
-     "<h2>Monthly cost by billing product</h2>", "<figure class=\"chart\">", stacked, legend, "</figure>",
+     "<h2>Monthly cost by billing product</h2>", "<figure class=\"chart report-chart-frame\">", stacked, legend, "</figure>",
      "<h2>Growth</h2>",
-     (if $nc >= 2 then "<p>Change in monthly net cost from \($complete[0]) to \($complete[-1]); red bars grew, green bars shrank.</p><figure class=\"chart\">" + growth + "</figure>"
+     (if $nc >= 2      then "<p>Change in monthly net cost from \($complete[0]) to \($complete[-1]); red bars grew, green bars shrank.</p><figure class=\"chart report-chart-frame\">" + growth + "</figure>"
       else "<p>Growth needs at least two complete months of data.</p>" end),
      (if ($spend | length) > 0 then "<h2>Top organizations and repositories</h2>" + top_table("org"; "Organization"; "Top organizations by net cost per month, ranked by window total")
       + top_table("repo"; "Repository"; "Top repositories by net cost per month, ranked by window total")
@@ -464,10 +433,12 @@ def esc: tostring | @html;
      "</main><footer><p>Generated \($generated). Data as returned by GitHub; it may differ from your invoice.</p>\(if $footer != "" then "<p>\($footer | esc)</p>" else "" end)</footer></body></html>" ] | join("\n"))
 '
 
+printf -v REPORT_STYLES '%s\n:root{--report-default-font:sans-serif;--report-default-radius:6px;--report-chart-text:#000;--report-heading:%s;}\n%s' \
+  "${REPORT_THEME_CSS}" "${BRAND_COLOR:-#1f2328}" "${CSS_TEXT}"
 jq -rs --argjson months "${MONTHS_JSON}" \
   --arg enterprise "${GITHUB_ENTERPRISE}" --arg orgs "${ORGS}" \
   --arg heading "${BRAND_TITLE:-GitHub Enterprise billing report: ${GITHUB_ENTERPRISE}}" \
-  --argjson palette "${PALETTE_JSON}" --arg css "${CSS_TEXT}" --slurpfile spend "${SPEND_FILE}" \
+  --argjson palette "${PALETTE_JSON}" --rawfile css <(printf '%s' "${REPORT_STYLES}") --slurpfile spend "${SPEND_FILE}" \
   --arg color "${BRAND_COLOR}" --arg name "${BRAND_NAME}" --arg footer "${BRAND_FOOTER}" --arg logo "${LOGO_URI}" \
   --arg generated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   "${JQ_NAMES}${JQ_REPORT}" "${ROWS_FILE}" > "${BASE}.html"

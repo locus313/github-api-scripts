@@ -56,6 +56,63 @@ _run_script() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# reporting/github-enterprise-license-report
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@test "github-enterprise-license-report: exits 1 when GITHUB_TOKEN is not set" {
+  _run_script "${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh" \
+    "unset GITHUB_TOKEN; export GITHUB_ENTERPRISE=my-enterprise;"
+  [ "$status" -eq 1 ]
+}
+
+@test "github-enterprise-license-report: exits 1 when GITHUB_ENTERPRISE is not set" {
+  _run_script "${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh" \
+    "export GITHUB_TOKEN=fake; unset GITHUB_ENTERPRISE;"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Please set GITHUB_ENTERPRISE"* ]]
+}
+
+@test "github-enterprise-license-report: rejects unknown arguments" {
+  _run_script "${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh" "" "--unknown"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown"* ]]
+}
+
+@test "github-enterprise-license-report: --help exits 0 without credentials" {
+  _run_script "${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh" \
+    "unset GITHUB_TOKEN GITHUB_ENTERPRISE;" "--help"
+  [ "$status" -eq 0 ]
+}
+
+@test "github-enterprise-license-report: rejects invalid enterprise slug" {
+  _run_script "${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh" \
+    "export GITHUB_TOKEN=fake GITHUB_ENTERPRISE='../invalid';"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Invalid GITHUB_ENTERPRISE"* ]]
+}
+
+@test "github-enterprise-license-report: rejects invalid billing month" {
+  _run_script "${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh" \
+    "export GITHUB_TOKEN=fake GITHUB_ENTERPRISE=my-enterprise BILLING_MONTH=2026-13;"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"BILLING_MONTH must be"* ]]
+}
+
+@test "github-enterprise-license-report: directory flags are recognized and missing values rejected" {
+  local script="${REPO_ROOT}/reporting/github-enterprise-license-report/github-enterprise-license-report.sh"
+  _run_script "${script}" "unset GITHUB_TOKEN;" \
+    "--enterprise my-enterprise --upn-domain example.com --entra-tenant example-tenant --no-entra --no-jumpcloud"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"Unknown"* ]]
+  local flag
+  for flag in --enterprise --upn-domain --entra-tenant; do
+    _run_script "${script}" "" "${flag}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"requires a value"* ]]
+  done
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # org-admin/github-add-repo-collaborators-by-pattern
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -698,7 +755,7 @@ _run_script() {
   export MOCK_CURL_BODY='{"usageItems":[{"product":"actions","sku":"actions_linux","grossAmount":12.5,"discountAmount":2.5,"netAmount":10}]}'
   local dir="${BATS_TEST_TMPDIR}/reports"
   printf '<svg xmlns="http://www.w3.org/2000/svg"/>' > "${BATS_TEST_TMPDIR}/logo.svg"
-  printf '.acme-theme{color:var(--brand)}' > "${BATS_TEST_TMPDIR}/theme.css"
+  jq -nr '"/*" + ("x" * 1048576) + "*/\n:root{--report-font-heading:Georgia;--report-page:#eef2f6}"' > "${BATS_TEST_TMPDIR}/theme.css"
   _run_script "${REPO_ROOT}/reporting/github-enterprise-billing-report/github-enterprise-billing-report.sh" "export GITHUB_TOKEN=fake; export GITHUB_ENTERPRISE=my-ent; export MONTHS=2; export REPORT_DIR='${dir}'; export BRAND_LOGO='${BATS_TEST_TMPDIR}/logo.svg'; export BRAND_NAME='Acme'; export BRAND_TITLE='Acme Corp spend'; export BRAND_COLOR='#0969da'; export BRAND_FOOTER='Prepared by Platform'; export BRAND_PALETTE='#abcdef,#123456'; export BRAND_CSS='${BATS_TEST_TMPDIR}/theme.css';" "--no-pdf"
   [ "$status" -eq 0 ]
   html=$(ls "${dir}"/billing-report-my-ent-*.html)
@@ -708,7 +765,7 @@ _run_script() {
   grep -q "data:image/svg+xml;base64," "${html}"
   grep -q ">Acme<" "${html}"
   grep -q "#abcdef" "${html}"
-  grep -q ".acme-theme" "${html}"
+  grep -qF ':root{--report-font-heading:Georgia;--report-page:#eef2f6}' "${html}"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -1,0 +1,70 @@
+:root {
+  --report-page: #fff;
+  --report-surface: #fff;
+  --report-surface-muted: #f6f8fa;
+  --report-text: #1f2328;
+  --report-muted: #59636e;
+  --report-heading: var(--report-text);
+  --report-border: #d0d7de;
+  --report-link: var(--brand, #0969da);
+  --report-warning-surface: #fff8c5;
+  --report-warning-border: #9a6700;
+  --report-unresolved-surface: #fff8c5;
+  --report-unresolved-mark: #6e7781;
+  --report-growth-increase: #d62728;
+  --report-growth-decrease: #2ca02c;
+}
+
+body {
+  background: var(--report-page);
+  color: var(--report-text);
+  font-family: var(--report-font-body, var(--report-default-font, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif));
+}
+
+h1, h2, h3 {
+  color: var(--report-heading);
+  font-family: var(--report-font-heading, var(--report-font-body, inherit));
+  font-weight: var(--report-heading-weight, 700);
+}
+
+a { color: var(--report-link); }
+header { border-color: var(--report-header-border, var(--brand, #0969da)); }
+.brand img { height: var(--report-logo-height, 2rem); }
+
+.card {
+  background: var(--report-surface);
+  border-color: var(--report-border);
+  border-radius: var(--report-radius, var(--report-default-radius, 8px));
+}
+
+.card h3 {
+  color: var(--report-muted);
+  font-family: var(--report-font-body, inherit);
+}
+
+.card .n, .coverage dd, td {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted, .eyebrow, .coverage dt, footer { color: var(--report-muted); }
+.note { background: var(--report-surface-muted); border-color: var(--report-border); }
+.coverage, thead, tfoot { background: var(--report-surface-muted); }
+th, td, footer { border-color: var(--report-border); }
+.table-wrap { overflow-x: auto; }
+
+.warning {
+  background: var(--report-warning-surface);
+  border-color: var(--report-warning-border);
+}
+
+.unresolved { background: var(--report-unresolved-surface); }
+
+.report-chart text {
+  font-family: var(--report-font-chart, var(--report-font-body, inherit));
+  fill: var(--report-chart-text, var(--report-text));
+  font-variant-numeric: tabular-nums;
+}
+
+.report-chart-unresolved { fill: var(--report-unresolved-mark); }
+.report-growth-increase { fill: var(--report-growth-increase); }
+.report-growth-decrease { fill: var(--report-growth-decrease); }

@@ -131,6 +131,7 @@ bats tests/
 |------|----------------|
 | `tests/test_common.bats` | `lib/github-common.sh` functions (`validate_slug`, `require_env_var`, `gh_api` sentinels, `gh_api_paginate`, etc.) |
 | `tests/test_script_validation.bats` | Every script — missing required env vars, invalid CLI args, `--help`, and script-specific guards |
+| `tests/test_license_report.bats` | Enterprise license snapshots, department enrichment, Security committer deduplication, pagination, shared directory helpers, and API errors |
 
 CI runs `bats tests/` on every pull request alongside shellcheck.
 
@@ -142,7 +143,7 @@ Each script is a self-contained utility designed for a specific task. Navigate t
 
 - `org-admin/`: `github-add-repo-collaborators-by-pattern`, `github-add-repo-permissions`, `github-archive-old-repos`, `github-auto-repo-creation`, `github-close-archived-repo-security-alerts`, `github-enable-issues`, `github-get-repo-list`, `github-import-repo`, `github-migrate-internal-repos-to-private`, `github-repo-from-template`
 - `enterprise/`: `github-add-enterprise-team-read-permissions`, `github-dockerfile-discovery`, `github-get-consumed-licenses`, `github-get-public-repos`, `github-increase-copilot-user-budget`, `github-install-enterprise-app`
-- `reporting/`: `github-monthly-issues-report`, `github-repo-permissions-report`, `github-copilot-report`, `github-copilot-budget-advisor`, `github-enterprise-billing-report`
+- `reporting/`: `github-monthly-issues-report`, `github-repo-permissions-report`, `github-copilot-report`, `github-copilot-budget-advisor`, `github-enterprise-billing-report`, `github-enterprise-license-report`
 - `personal/`: `github-organize-stars`
 
 ### Add Repository Permissions
@@ -629,7 +630,7 @@ az login   # optional; needed only for Entra ID department enrichment
 | Flag | Description | Default |
 |------|-------------|---------|
 | `-e, --enterprise SLUG` | GitHub Enterprise slug (or `$GITHUB_ENTERPRISE`) | — |
-| `-d, --upn-domain DOM` | Email domain for directory lookup when GitHub carries no email (or `$UPN_DOMAIN`) | — |
+| `-d, --upn-domain DOM` | Actual directory UPN domain for fallback after missing or unmatched email; may differ from the mail domain (or `$UPN_DOMAIN`) | — |
 | `--credits N` | Override credits-per-seat value (or `$CREDITS_PER_SEAT_OVERRIDE`) | Auto-detected |
 | `--output FILE` | Output CSV filename | `$REPORT_DIR/copilot-report-YYYYMMDD.csv` |
 | `--no-entra` | Skip Entra ID department lookup | — |
@@ -646,7 +647,7 @@ az login   # optional; needed only for Entra ID department enrichment
 - Fetches per-user AI credit consumption for the current billing month
 - Fetches enterprise-level AI credit budgets (Universal and Individual overrides) and each user's consumed amount against them
 - Fetches enterprise-level model usage metrics (last 28 days)
-- Optionally enriches each user with department and job title from Entra ID (`az rest`) or JumpCloud (whichever is configured — JumpCloud takes priority when both are available), matching on email. For non-EMU enterprises where seats don't carry an email, the verified email is looked up from `/enterprises/{enterprise}/consumed-licenses` first, falling back to a UPN derived from `--upn-domain`.
+- Optionally enriches each user with department and job title from Entra ID or JumpCloud (whichever is configured — JumpCloud takes priority when both are available), matching on email. For non-EMU enterprises where seats don't carry an email, the verified email is looked up from `/enterprises/{enterprise}/consumed-licenses` first. Missing or unmatched emails fall back to a UPN derived from `--upn-domain`, which must be the directory UPN domain, not necessarily the mail domain.
 - Outputs a CSV and a formatted console summary with department breakdown and model usage tables
 
 > [!IMPORTANT]
@@ -707,6 +708,122 @@ cd reporting/github-copilot-budget-advisor
 > 1 AI credit ≈ $0.01 USD. Code completions are **not** billed in AI credits and are not included in this analysis. The budget tracks both included and additional (overage) usage.
 
 ---
+
+### Enterprise License Report
+
+**Script:** `reporting/github-enterprise-license-report/github-enterprise-license-report.sh`
+
+Reports current Enterprise seats consumed and purchased, Security active
+committers, and available billing evidence for the whole enterprise, with a
+department breakdown using the same Entra ID or JumpCloud lookups as the Copilot
+report. Requires bash 4+, curl, jq, and standard Unix utilities. Entra enrichment
+also requires an authenticated `az` CLI session with Microsoft Graph
+`User.Read.All`; JumpCloud requires its admin API key and takes priority.
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `GITHUB_TOKEN` | Yes | Enterprise admin classic PAT with `read:enterprise` and `manage_billing:enterprise`, or an active `gh auth` session with those scopes |
+| `GITHUB_ENTERPRISE` | Yes | Enterprise slug |
+| `BILLING_MONTH` | No | `YYYY-MM`; defaults to the previous calendar month |
+| `REPORT_DIR` | No | Output directory; defaults to `./reports` |
+| `API_URL_PREFIX` | No | API base URL; defaults to `https://api.github.com` |
+| `UPN_DOMAIN` | No | Actual directory UPN domain for fallback after missing or unmatched email; may differ from the mail domain; also used for Entra tenant discovery |
+| `ENTRA_TENANT` | No | Entra tenant override; otherwise discovered from `UPN_DOMAIN` or the active `az` tenant |
+| `JUMPCLOUD_API_KEY` | No | JumpCloud admin API key; selects JumpCloud instead of Entra |
+| `BRAND_LOGO` | No | Path to a PNG, JPEG, GIF, or SVG logo, embedded above the HTML title; requires `base64` and `tr` |
+| `BRAND_NAME` | No | Wordmark text next to the logo |
+| `BRAND_TITLE` | No | HTML report title; defaults to `Enterprise license report` |
+| `BRAND_COLOR` | No | Hex accent color such as `#0969da` for headings and the first chart color |
+| `BRAND_FOOTER` | No | Extra line of HTML footer text |
+| `BRAND_PALETTE` | No | Comma-separated hex colors replacing the chart palette, starting with Enterprise and cycling per product |
+| `BRAND_CSS` | No | CSS file inlined after default styles; `BRAND_COLOR` is available as `var(--brand)` |
+
+```bash
+export GITHUB_TOKEN=ghp_yourtoken
+export GITHUB_ENTERPRISE=my-enterprise
+export UPN_DOMAIN=example.com
+# Entra: run az login first. Alternatively, set JUMPCLOUD_API_KEY.
+./reporting/github-enterprise-license-report/github-enterprise-license-report.sh
+
+# Select a historical month for billing evidence.
+BILLING_MONTH=2026-11 ./reporting/github-enterprise-license-report/github-enterprise-license-report.sh
+
+# Override the fallback domain, or explicitly disable directory queries.
+./reporting/github-enterprise-license-report/github-enterprise-license-report.sh --upn-domain example.com
+./reporting/github-enterprise-license-report/github-enterprise-license-report.sh --no-entra --no-jumpcloud
+
+# Reuse the billing report's branding options.
+BRAND_LOGO=./logo.svg BRAND_NAME="Acme Corp" BRAND_TITLE="License overview" \
+  BRAND_COLOR="#0969da" BRAND_FOOTER="Prepared by Platform Engineering" \
+  ./reporting/github-enterprise-license-report/github-enterprise-license-report.sh
+```
+
+Options mirror the Copilot report: `-e`/`--enterprise`, `-d`/`--upn-domain`,
+`--entra-tenant`, `--no-entra`, and `--no-jumpcloud`. Use `--help` for usage.
+Writes timestamped `license-report-<enterprise>-<timestamp>.html`, `.json`,
+and `.txt` files to `REPORT_DIR` and prints the text summary. HTML is
+self-contained, with the same inline CSS/SVG approach as the Enterprise billing
+report: license summary cards, per-product department bar charts, a department
+table, identity lookup coverage, billing evidence, and pricing limitations.
+It works offline without JavaScript or external assets and includes print
+styles. No PDF renderer is required. JSON retains the complete billing summary;
+text and HTML highlight Enterprise and Security SKUs with API unit prices,
+units, net quantities, gross amounts, discounts, and net amounts. HTML displays
+billing quantities and amounts rounded to two decimals; JSON retains precision.
+Generated HTML, JSON, and text files directly inside `reports/` directories are
+ignored by Git. Keep custom `REPORT_DIR` locations outside the checkout to avoid
+accidentally publishing billing data or directory aggregates.
+The seven `BRAND_*` options match the billing report and have corresponding
+`brand-*` Action inputs. Branding affects HTML only, not JSON or text.
+Text is HTML-escaped; logos and stylesheet contents are embedded. Invalid
+colors, missing files, unsupported logo extensions, or stylesheet markup fail
+before API calls. Keep custom CSS assets inline for offline use.
+For typography, surfaces, chart labels, and status colors, use the shared
+[report theme hooks](#report-theme-hooks) rather than changing the script.
+
+- All formats include department counts for Enterprise and each Security
+  product. Verified domain emails from consumed licenses take priority over a
+  UPN derived from the login and `UPN_DOMAIN` (`jane_example` becomes
+  `jane@example.com`). If a verified email returns no directory identity, the
+  derived UPN is retried even though an email was present. For example, an email
+  of `jane.doe@example.com` can coexist with UPN `jane@directory.example.com`;
+  use `--upn-domain directory.example.com` in that case. Existing matches,
+  ambiguous results, and API errors do not trigger identity substitution.
+  Security users share that mapping. A Security committer
+  is counted once per product across every repository and organization.
+- **Unknown** includes users without a directory match or department, disabled
+  directories, and failed or ambiguous lookups. Failures produce warnings and
+  `department_breakdown.lookup_errors` records their count. **Unattributed**
+  accounts for the difference between available user details and the API total,
+  so department counts still reconcile. Details exceeding the total, changed
+  totals during pagination, or missing subsequent pages cause an error rather
+  than an inaccurate breakdown.
+- `department_breakdown.lookup_outcomes` separates successful identity matches
+  from `not_found`, `no_identity`, and other outcomes.
+  `upn_fallback_matches` counts identities recovered using the fallback.
+  Text shows these counts and warns about unmatched identities: zero API errors
+  does not mean users were matched or their departments were populated.
+- Directory matching uses current attributes. Historical billing remains
+  enterprise-wide; department counts are not department invoices. Saved reports
+  contain aggregate departments only, not individual logins, emails, or tokens.
+- Uses enterprise-wide API totals, not sums of repositories or organizations.
+  If bundled Advanced Security totals are unavailable, checks Code Security and
+  Secret Protection separately. Never adds their counts together.
+- Unavailable Security products are **unknown**, not zero. Saves a partial report
+  and exits 1 if either standalone product cannot be confirmed. Check the plan
+  and token permissions; a 404 does not prove a product is unlicensed.
+- Billing 404/422 responses produce a warning and explicitly unavailable billing
+  evidence, while preserving license counts. Other API failures or malformed
+  responses exit 1. An empty billing summary does not prove there is no cost.
+- License counts are current; billing evidence is historical and may be
+  prorated. Connected Server and Visual Studio subscriptions can affect
+  Enterprise licensing, so multiplying every consumed seat by one rate is not
+  necessarily an accurate invoice estimate.
+- Pricing uses only the billing API's `pricePerUnit` and reported unit, alongside
+  quantities, charges, and discounts for the reporting month. No fixed public
+  prices, requested-rate comparisons, or assumed annual equivalents are included.
+  Monthly unit rates do not establish monthly invoicing: confirm payment terms
+  against the contract or invoice.
 
 ### Enterprise Billing Report
 
@@ -1084,6 +1201,76 @@ All scripts can leverage a shared utility library for common operations like val
 - `_graphql_enterprise_orgs` — Cursor-based GraphQL pagination for all orgs in `ENTERPRISE`; prints one login per line
 - `get_enterprise_orgs` — Three-tier enterprise org resolver: tries REST `/enterprises/{slug}/organizations`, falls back to GraphQL, then falls back to `/user/orgs`
 
+**Directory enrichment:** `lib/github-directory.sh` is sourced after the common
+library by the Copilot and Enterprise license reports. `initialize_directory`
+selects JumpCloud or Entra and acquires directory authentication.
+`enrich_user_info <email-or-upn> [fallback-upn]` returns the shared department,
+display name, job title, and email fields, retrying the fallback only when the
+first identity is absent; `derive_upn <login> <domain>` supplies the managed-user
+fallback. Directory failures warn explicitly and return Unknown
+with a lookup status instead of selecting an unverified match.
+
+**Report branding:** `lib/github-report-branding.sh` is sourced after the common
+library by the Enterprise billing and license reports.
+`prepare_report_branding` initializes the seven `BRAND_*` options, validates
+colors and assets, and prepares `LOGO_URI`, `PALETTE_JSON`, `CSS_TEXT`, and the
+shared defaults from `lib/github-report-theme.css` for HTML rendering.
+Both reports use the same validation and embedded-asset rules.
+
+### Report theme hooks
+
+The Enterprise license and billing reports support the same CSS variables and
+semantic classes. Default colors, fonts, and chart palettes remain unchanged
+unless branding is supplied. Keep company-specific values, logos, and font
+assets in a separate local theme, not in the reporting scripts.
+
+| Area | CSS variables |
+|------|---------------|
+| Typography | `--report-font-body`, `--report-font-heading`, `--report-font-chart`, `--report-heading-weight` |
+| Surfaces | `--report-page`, `--report-surface`, `--report-surface-muted`, `--report-border` |
+| Text | `--report-text`, `--report-muted`, `--report-heading`, `--report-link`, `--report-chart-text` |
+| Warnings and missing attribution | `--report-warning-surface`, `--report-warning-border`, `--report-unresolved-surface`, `--report-unresolved-mark` |
+| Cost changes | `--report-growth-increase`, `--report-growth-decrease` |
+| Layout | `--report-radius`, `--report-logo-height`, `--report-header-border` |
+
+`BRAND_COLOR` remains the heading and first-series shortcut. A custom stylesheet
+can override `--report-heading` independently, while `BRAND_PALETTE` controls
+data-series colors. Status and unresolved colors are separate from that palette.
+
+```css
+:root {
+  --report-page: #f1f5f9;
+  --report-surface: #fff;
+  --report-heading: #334155;
+  --report-font-heading: Georgia, serif;
+  --report-radius: 16px;
+}
+
+.report-chart-frame {
+  padding: 1rem;
+  border: 1px solid var(--report-border);
+  border-radius: var(--report-radius);
+  background: var(--report-surface);
+}
+```
+
+Select the stylesheet with `BRAND_CSS=/path/to/brand.css` and the logo with
+`BRAND_LOGO=/path/to/logo.svg`. The root classes are `.report--license` and
+`.report--billing`; chart hooks include `.report-chart-frame`, `.report-chart`,
+`.report-chart-bar`, `.report-chart-axis`, `.report-chart-grid`,
+`.report-chart-unresolved`, `.report-growth-increase`, and
+`.report-growth-decrease`. License charts also expose `.report-chart-label`
+and `.report-chart-value`. Tables sit in keyboard-focusable `.table-wrap`
+regions, keeping wide data tables scrollable on narrow screens.
+
+For portable fonts, include licensed `@font-face` rules using embedded
+`data:font/...;base64,...` URLs in the stylesheet. Retain the font copyright
+notices and licenses with the theme. Relative asset URLs are not rebased when
+CSS is embedded into a report. Stylesheets are streamed to jq as files, so
+embedded fonts do not hit operating-system command-line argument limits.
+Include responsive and print rules in custom themes, and verify both themed
+and default output before sharing reports.
+
 ### Using the Shared Library in Scripts
 
 Source the library from your script:
@@ -1147,6 +1334,7 @@ Each script is published as a **composite action**, so you can reference it dire
 | `reporting/github-copilot-report` | GitHub Copilot Enterprise licence and AI credit usage report, optionally enriched with Entra ID or JumpCloud department data |
 | `reporting/github-copilot-budget-advisor` | Analyse per-user Copilot AI credit consumption and recommend a Universal per-user budget limit |
 | `reporting/github-enterprise-billing-report` | Generate HTML, PDF, and CSV enterprise billing reports per billing product with growth charts |
+| `reporting/github-enterprise-license-report` | Generate HTML, JSON, and text reports of Enterprise and Security licenses by department with billing evidence |
 
 ---
 

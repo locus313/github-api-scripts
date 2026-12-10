@@ -70,11 +70,109 @@ Uses `curl` for all API calls. Accepts `GITHUB_TOKEN` env var or an active `gh` 
 
 ### `github-copilot-report`
 
-Uses `curl` for all GitHub API calls. Accepts `GITHUB_TOKEN` env var (PAT with `read:enterprise` and `manage_billing:enterprise` scopes) or an active `gh` auth session (token auto-resolved at lib source time) for authentication. Also requires `az` to be **installed** when Entra ID enrichment is needed — `az` is checked at runtime only if `--no-entra` is not set and `az` is not already skipped. If `az` is not installed or not logged in, Entra lookup is silently skipped. When `az` is logged in, enriches each user with Entra ID department and job title via `az rest`.
+Uses `curl` for all GitHub API calls. Accepts `GITHUB_TOKEN` env var (PAT with `read:enterprise` and `manage_billing:enterprise` scopes) or an active `gh` auth session (token auto-resolved at lib source time) for authentication. Directory initialization and user lookups are shared with the license report in `lib/github-directory.sh`. JumpCloud takes priority when `JUMPCLOUD_API_KEY` is set; otherwise an authenticated `az` CLI session supplies a Microsoft Graph token for `curl` lookups. Missing directory authentication produces a warning; disabled providers retain the Copilot CSV's `N/A` department behavior. Failed, malformed, or ambiguous directory lookups produce warnings and `Unknown`, rather than silently selecting a user. JumpCloud responses can be arrays or wrapped in `results`. Copilot CSV fields remain unchanged.
+
+The shared `enrich_user_info` accepts an optional fallback UPN. Copilot passes
+the login-derived UPN when `UPN_DOMAIN` is set, even when a seat or verified
+email exists. A `not_found` or `no_identity` response triggers the fallback;
+matched identities, ambiguous results, and API failures do not. The CSV lookup
+column reflects the UPN when the fallback was attempted. The UPN domain can
+differ from the email domain.
 
 Auto-detects credits per seat from a promo/standard table keyed on plan type and today's date (promo period Jun 1 – Sep 1, 2026); override with `--credits N` or `$CREDITS_PER_SEAT_OVERRIDE`. Credits are pooled enterprise-wide, not per-user buckets. Code completions are not billed in AI credits.
 
+### `github-enterprise-license-report`
+
+Read-only whole-enterprise license snapshot using `gh_api` and Bearer authentication.
+Requires an enterprise admin classic PAT with `read:enterprise` and
+`manage_billing:enterprise`, or an equivalent active `gh` session.
+`GITHUB_ENTERPRISE` (or `-e`/`--enterprise`) selects the enterprise. There is no
+organization filter. Calls `/consumed-licenses` and
+`/settings/billing/advanced-security` with `per_page=100`, fetching every page
+of users/repositories. Global counts come from the top-level totals; department
+counts come from the user details. Normalizes GitHub logins to lowercase and
+deduplicates Security committers across all repositories per product.
+A bundled Security 404/422 triggers separate requests with
+`advanced_security_product=code_security` and `secret_protection`; each product
+is counted separately and never summed. Missing Security totals remain null,
+produce warnings, and cause exit 1 after saving a partial report. A product
+404/422 cannot distinguish absent subscriptions from access restrictions.
+
+Shares directory helpers with Copilot through `lib/github-directory.sh`.
+`JUMPCLOUD_API_KEY` selects JumpCloud unless `--no-jumpcloud` is set; otherwise
+Entra uses `az login`, `User.Read.All`, and optional `ENTRA_TENANT`
+(`--entra-tenant`). `UPN_DOMAIN` (`-d`/`--upn-domain`) supports tenant discovery
+and fallback UPNs, stripping the last underscore suffix from managed-user
+logins. Verified domain emails from consumed licenses take priority, but an
+unmatched email retries the derived UPN. `UPN_DOMAIN` must be the actual
+directory UPN domain, which can differ from the email domain. Each
+identity is looked up once and reused across products; commit emails are not
+treated as verified identity information.
+
+`department_breakdown` in JSON contains the provider, lookup error count,
+`lookup_outcomes` counts by status, `upn_fallback_matches`, and per-product
+department counts, totals, and unattributed remainder. Text includes a matching
+department table and identity match/miss counts. Unmatched identities warn
+about checking the UPN domain; zero API errors does not imply matching succeeded.
+Unknown means a missing department, no match,
+disabled provider, or failed/ambiguous lookup; failures warn explicitly.
+Unattributed reconciles API totals that lack user detail. Counts exceeding the
+API total, totals changing between pages, or unavailable subsequent pages fail
+rather than presenting an incomplete breakdown as complete. Identity data is
+kept in a temporary directory cleaned on exit, not in saved reports.
+
+Fetches `/settings/billing/usage/summary` with API version `2026-03-10` for
+`BILLING_MONTH` (`YYYY-MM`, default previous calendar month). A billing 404/422
+is explicitly unavailable evidence, with a warning; license counts remain usable.
+Other API failures and malformed responses are fatal. Retains the full billing
+summary in JSON and highlights Enterprise/Security products and SKUs in text.
+Snapshot counts and historical prorated billing quantities are deliberately
+separate. Pricing uses only the billing API's `pricePerUnit` and `unitType`;
+HTML, text, and JSON exclude fixed public prices, requested-rate comparisons,
+and assumed annual equivalents. Invoice frequency remains unconfirmed; the
+script never infers a contract or zero cost from missing rows.
+Writes timestamped HTML/JSON/text files under `REPORT_DIR` (default `./reports`).
+The HTML uses inline CSS and accessible inline SVG department charts, following
+the Enterprise billing report style. Includes summary cards, per-product counts,
+identity coverage, a full department table with reconciled totals, billing
+evidence, and pricing/attribution limitations. Escapes data inserted into HTML.
+Unavailable products remain unavailable rather than becoming zero, and partial
+reports still produce all three formats before exit 1. No JavaScript, external
+assets, or PDF renderer is needed. HTML rounds billing quantities and amounts to
+two decimals; JSON retains full precision. Check screen/print-width layout using
+`./tools/screenshot-html.sh <report.html>`.
+
+HTML branding shares `prepare_report_branding` in `lib/github-report-branding.sh`
+with the billing report. Supports the same `BRAND_LOGO`, `BRAND_NAME`,
+`BRAND_TITLE`, `BRAND_COLOR`, `BRAND_FOOTER`, `BRAND_PALETTE`, and `BRAND_CSS`
+variables and corresponding `brand-*` Action inputs. The default title is
+`Enterprise license report`. Logos are base64-embedded; custom CSS is inlined
+after default styles and can use `var(--brand)`. Keep any assets referenced by
+custom CSS inline for offline use. Brand text is HTML-escaped. Invalid hex
+colors, missing assets, unsupported logo extensions, and CSS containing closing
+markup fail before API calls. A palette overrides chart colors starting with
+Enterprise, cycling when needed; otherwise the accent overrides only the
+Enterprise chart color. Unknown/Unattributed bars remain neutral. Branding does
+not alter JSON, text, license counts, or directory matching.
+Shared defaults in `lib/github-report-theme.css` expose `--report-*` variables
+for fonts, surfaces, text, borders, warnings, unresolved attribution, and logo
+sizing. Root class `.report--license` and `.report-chart*` classes support
+external theme styles without company-specific template logic.
+Custom CSS is loaded after the shared defaults and accent shortcut. It is
+streamed to jq through a file descriptor, so large embedded-font stylesheets
+avoid command-line size limits; validated stylesheet content is preserved.
+
 ### `github-enterprise-billing-report`
+
+Branding preparation is shared with the license report through
+`prepare_report_branding` in `lib/github-report-branding.sh`; billing defaults,
+HTML/PDF branding, and chart behavior are unchanged.
+Uses the same `lib/github-report-theme.css` hooks as the license report,
+with `.report--billing` on the root and `.report-chart*` classes on figures
+and SVGs. `--report-growth-increase` and `--report-growth-decrease` style
+cost-change bars independently of the product palette. Custom CSS follows
+the default styles and is streamed to jq, supporting embedded fonts without
+command-line size limits. No theme changes the underlying billing figures or CSV.
 
 Uses `gh_api` with Bearer auth and API version `2026-03-10` against `GET /enterprises/{enterprise}/settings/billing/usage/summary`, one call per month (`year`/`month`, plus `organization` per entry of `ORGS`). `gh_api` returns `__404__`/`__422__` sentinels for months GitHub has no data for; those months are skipped with a warning and the script exits 1 only if no month returns data. The window is the last `MONTHS` complete months; the current month is excluded. Growth compares the first and last month in the window. The summary items carry no organization name, so each month also calls `GET /enterprises/{enterprise}/settings/billing/usage` (itemised, with `organizationName` and `repositoryName`) and reduces it to per-month organization and repository net totals for the top-10 tables (ranked by window total). That endpoint ignores `organization=`, so `ORGS` is applied in jq; usage with an empty `organizationName` (seat licences billed to the enterprise account directly, and older months where GitHub returned usage without organization detail, such as a whole month of Advanced Security seats) is excluded from the organization ranking and shown in its own table by billing product and SKU, and usage without a repository, or with a repository but no organization (the repository name is not unique without its organization), is left out of the repository table. Writes HTML (inline SVG, no JavaScript), CSV, and a PDF rendered by headless Chrome/Chromium or `wkhtmltopdf` (skipped with a warning when neither is installed or `--no-pdf` is set). Amounts use `netAmount`; gross and discount appear in the SKU tables and CSV. Branding (`BRAND_LOGO`, `BRAND_TITLE`, `BRAND_COLOR`, `BRAND_FOOTER`) applies to the HTML and therefore the PDF only: the logo is base64-embedded so the file stays self-contained, `BRAND_COLOR` must be a `#rrggbb` hex value and replaces the first chart color and heading color, `BRAND_PALETTE` replaces the whole chart palette, `BRAND_CSS` inlines a stylesheet after the defaults (the report has a `<header>`, a `<main>` holding all sections, and a `<footer>`, and exposes `BRAND_COLOR` as `--brand`), and invalid values exit 1 before any API call.
 
