@@ -456,6 +456,41 @@ _run_script() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# enterprise/github-get-audit-log-by-ip
+# ═══════════════════════════════════════════════════════════════════════════════
+
+AUDIT_IP_SCRIPT="${REPO_ROOT}/enterprise/github-get-audit-log-by-ip/github-get-audit-log-by-ip.sh"
+
+@test "github-get-audit-log-by-ip: exits 1 when GITHUB_TOKEN is not set" {
+  _run_script "${AUDIT_IP_SCRIPT}" "unset GITHUB_TOKEN;"
+  [ "$status" -eq 1 ]
+}
+
+@test "github-get-audit-log-by-ip: exits 1 when ENTERPRISE is not set" {
+  _run_script "${AUDIT_IP_SCRIPT}" "export GITHUB_TOKEN=fake; unset ENTERPRISE;"
+  [ "$status" -eq 1 ]
+}
+
+@test "github-get-audit-log-by-ip: exits 1 when ACTOR_IP is not set" {
+  _run_script "${AUDIT_IP_SCRIPT}" "export GITHUB_TOKEN=fake ENTERPRISE=my-ent; unset ACTOR_IP;"
+  [ "$status" -eq 1 ]
+}
+
+@test "github-get-audit-log-by-ip: exits 1 when ACTOR_IP contains query characters" {
+  _run_script "${AUDIT_IP_SCRIPT}" "export GITHUB_TOKEN=fake ENTERPRISE=my-ent ACTOR_IP='203.0.113.10&include=web';"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Invalid ACTOR_IP"* ]]
+}
+
+@test "github-get-audit-log-by-ip: prints matching events as a JSON array" {
+  _mock_curl_200
+  export MOCK_CURL_BODY='[{"action":"repo.create","actor_ip":"203.0.113.10"}]'
+  _run_script "${AUDIT_IP_SCRIPT}" "export GITHUB_TOKEN=fake ENTERPRISE=my-ent ACTOR_IP=203.0.113.10;"
+  [ "$status" -eq 0 ]
+  [ "$(echo "$output" | jq -r '.[0].action')" = "repo.create" ]
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # enterprise/github-get-public-repos
 # ═══════════════════════════════════════════════════════════════════════════════
 

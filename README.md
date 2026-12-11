@@ -142,7 +142,7 @@ Each script is a self-contained utility designed for a specific task. Navigate t
 ### Folder Layout (Domain-Based)
 
 - `org-admin/`: `github-add-repo-collaborators-by-pattern`, `github-add-repo-permissions`, `github-archive-old-repos`, `github-auto-repo-creation`, `github-close-archived-repo-security-alerts`, `github-enable-issues`, `github-get-repo-list`, `github-import-repo`, `github-migrate-internal-repos-to-private`, `github-repo-from-template`
-- `enterprise/`: `github-add-enterprise-team-read-permissions`, `github-dockerfile-discovery`, `github-get-consumed-licenses`, `github-get-public-repos`, `github-increase-copilot-user-budget`, `github-install-enterprise-app`
+- `enterprise/`: `github-add-enterprise-team-read-permissions`, `github-dockerfile-discovery`, `github-get-audit-log-by-ip`, `github-get-consumed-licenses`, `github-get-public-repos`, `github-increase-copilot-user-budget`, `github-install-enterprise-app`
 - `reporting/`: `github-monthly-issues-report`, `github-repo-permissions-report`, `github-copilot-report`, `github-copilot-budget-advisor`, `github-enterprise-billing-report`, `github-enterprise-license-report`
 - `personal/`: `github-organize-stars`
 
@@ -930,6 +930,44 @@ Total seats purchased: 200
 
 ---
 
+### Get Audit Log by IP
+
+**Script:** `enterprise/github-get-audit-log-by-ip/github-get-audit-log-by-ip.sh`
+
+Extracts every enterprise audit log event (web, API and Git) whose source IP matches `ACTOR_IP`.
+
+**Required variables:**
+```bash
+export GITHUB_TOKEN="your_enterprise_token"  # Enterprise owner, read:audit_log scope
+export ENTERPRISE="your-enterprise"
+export ACTOR_IP="203.0.113.10"
+```
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `GITHUB_TOKEN` | Yes | Enterprise owner PAT with `read:audit_log` scope |
+| `ENTERPRISE` | Yes | GitHub Enterprise slug |
+| `ACTOR_IP` | Yes | IPv4 or IPv6 address to search for |
+| `API_URL_PREFIX` | No | GitHub API base URL (default: `https://api.github.com`) |
+
+**Usage:**
+```bash
+cd enterprise/github-get-audit-log-by-ip
+./github-get-audit-log-by-ip.sh > audit-log.json
+```
+
+**Output:** a JSON array of audit log events on stdout, for example:
+```json
+[
+  { "action": "repo.create", "actor": "octocat", "actor_ip": "203.0.113.10", "@timestamp": 1765152000000 }
+]
+```
+
+> [!IMPORTANT]
+> Source IP disclosure must be enabled in the enterprise audit log settings, or events carry no `actor_ip` and the result is empty. The API returns web events for the last 180 days and Git events for the last 7 days.
+
+---
+
 ### Increase Copilot User Budget
 
 **Script:** `enterprise/github-increase-copilot-user-budget/github-increase-copilot-user-budget.sh`
@@ -1315,6 +1353,7 @@ Each script is published as a **composite action**, so you can reference it dire
 |--------|-------------|
 | `enterprise/github-add-enterprise-team-read-permissions` | Grant read permissions to an enterprise team across all orgs |
 | `enterprise/github-dockerfile-discovery` | Discover Dockerfiles and extract `FROM` instructions across all enterprise orgs |
+| `enterprise/github-get-audit-log-by-ip` | Extract all Enterprise audit log events from a given source IP address |
 | `enterprise/github-get-consumed-licenses` | Report Enterprise consumed licence seat counts |
 | `enterprise/github-increase-copilot-user-budget` | Raise the Copilot AI credit budget for a single enterprise user |
 | `enterprise/github-get-public-repos` | List all public repositories across all Enterprise orgs |
