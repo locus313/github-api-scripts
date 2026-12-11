@@ -1,0 +1,32 @@
+name: 'Get Audit Log by IP'
+description: 'Extract all GitHub Enterprise audit log events from a given source IP address'
+inputs:
+  github-token:
+    description: 'Enterprise owner PAT with read:audit_log scope'
+    required: true
+  enterprise:
+    description: 'GitHub Enterprise slug'
+    required: true
+  actor-ip:
+    description: 'IPv4 or IPv6 address to search for'
+    required: true
+  api-url-prefix:
+    description: 'GitHub API base URL'
+    required: false
+    default: 'https://api.github.com'
+  output-file:
+    description: 'Path of the JSON file to write the matching events to'
+    required: false
+    default: 'audit-log-by-ip.json'
+runs:
+  using: composite
+  steps:
+    - name: Get audit log by IP
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        ENTERPRISE: ${{ inputs.enterprise }}
+        ACTOR_IP: ${{ inputs.actor-ip }}
+        API_URL_PREFIX: ${{ inputs.api-url-prefix }}
+        OUTPUT_FILE: ${{ inputs.output-file }}
+      run: ${{ github.action_path }}/github-get-audit-log-by-ip.sh > "${OUTPUT_FILE}"

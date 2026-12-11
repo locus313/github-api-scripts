@@ -32,6 +32,10 @@ Uses GitHub code-search API to find Dockerfiles across all enterprise orgs, then
 
 Iterates all non-archived repos in an org and enables the Issues feature on any repo where it is disabled. Supports `--dry-run` to list affected repos without making changes.
 
+### `github-get-audit-log-by-ip`
+
+Queries `/enterprises/{ENTERPRISE}/audit-log` with `phrase=actor_ip:<ACTOR_IP>` and `include=all` (Git events are omitted by default) through `gh_api_paginate`, then prints all events as one JSON array. Bearer auth; requires an enterprise owner token with `read:audit_log`. `ACTOR_IP` is restricted to hex digits, dots and colons before it is placed in the query string. A 404/422 yields `[]`. Results are empty unless source IP disclosure is enabled for the enterprise.
+
 ### `github-get-consumed-licenses`
 
 Calls the enterprise consumed-licenses endpoint using Bearer authentication. Requires `read:enterprise` scope. Returns seat consumption and purchase counts. Token-only script; no pagination or retry logic beyond what the single API call provides.
