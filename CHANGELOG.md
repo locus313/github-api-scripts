@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This changelog is automatically maintained by [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/). Do not edit the versioned sections manually.
 
+## [1.12.0](https://github.com/locus313/github-api-scripts/compare/v1.11.0...v1.12.0) (2026-12-11)
+
+
+### Features
+
+* **enterprise:** export audit log events by IP ([#75](https://github.com/locus313/github-api-scripts/issues/75)) ([8ef5425](https://github.com/locus313/github-api-scripts/commit/8ef542570f0738d97eeeaa65dc5906daed2bfe98))
+
 ## [1.11.0](https://github.com/locus313/github-api-scripts/compare/v1.10.0...v1.11.0) (2026-12-10)
 
 
