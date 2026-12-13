@@ -863,3 +863,138 @@ AUDIT_IP_SCRIPT="${REPO_ROOT}/enterprise/github-get-audit-log-by-ip/github-get-a
   [ "$status" -eq 1 ]
   [[ "$output" != *"Unknown option"* ]]
 }
+
+# =============================================================================
+# enterprise/github-deploy-key-inventory
+# =============================================================================
+
+@test "github-deploy-key-inventory: exits 1 when GITHUB_TOKEN is not set" {
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+    "unset GITHUB_TOKEN; export ENTERPRISE=my-enterprise;"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Please set GITHUB_TOKEN"* ]]
+}
+
+@test "github-deploy-key-inventory: exits 1 when ENTERPRISE is not set" {
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+    "export GITHUB_TOKEN=fake; unset ENTERPRISE;"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Please set ENTERPRISE"* ]]
+}
+
+@test "github-deploy-key-inventory: rejects unknown arguments" {
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" "" "--unknown"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Unknown argument"* ]]
+}
+
+@test "github-deploy-key-inventory: --help exits 0 without credentials" {
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+    "unset GITHUB_TOKEN ENTERPRISE;" "--help"
+  [ "$status" -eq 0 ]
+}
+
+@test "github-deploy-key-inventory: rejects unsafe enterprise and API version" {
+  local preamble
+  for preamble in "export ENTERPRISE='../invalid';" "export ENTERPRISE=my-enterprise API_VERSION=invalid;" "export ENTERPRISE=my-enterprise STALE_DAYS=0;"; do
+    _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+      "export GITHUB_TOKEN=fake; ${preamble}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Invalid"* ]]
+  done
+}
+
+_run_deploy_inventory() {
+  local scenario="$1"
+  cp "${BATS_TEST_DIRNAME}/mock_curl_deploy_keys.sh" "${MOCK_BIN}/curl"
+  chmod +x "${MOCK_BIN}/curl"
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+    "export GITHUB_TOKEN=fake ENTERPRISE=my-enterprise REPORT_DIR='${MOCK_BIN}/reports' MOCK_DEPLOY_SCENARIO='${scenario}';"
+}
+
+@test "github-deploy-key-inventory: exports native metadata and preserves false values" {
+  _run_deploy_inventory normal
+  [ "$status" -eq 0 ]
+  local inventory coverage
+  inventory=$(find "${MOCK_BIN}/reports" -name 'deploy_keys_*.csv')
+  coverage=$(find "${MOCK_BIN}/reports" -name 'deploy_key_coverage_*.csv')
+  grep -F '"my-enterprise","my-org","my-org/app",1,"CI, ""primary""","ssh-ed25519 BBBB","jane-doe","2026-01-02T00:00:00Z","2026-12-01T12:00:00Z",false,false,false' "${inventory}"
+  grep -F '"my-org","my-org/no-keys","ok",0' "${coverage}"
+}
+
+@test "github-deploy-key-inventory: writes an escaped, branded HTML report" {
+  cp "${BATS_TEST_DIRNAME}/mock_curl_deploy_keys.sh" "${MOCK_BIN}/curl"
+  chmod +x "${MOCK_BIN}/curl"
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+    "export GITHUB_TOKEN=fake ENTERPRISE=my-enterprise REPORT_DIR='${MOCK_BIN}/reports' BRAND_NAME='Acme <Corp>' BRAND_COLOR='#123456';"
+  [ "$status" -eq 0 ]
+  local html
+  html=$(find "${MOCK_BIN}/reports" -name 'deploy_keys_*.html')
+  grep -F 'Acme &lt;Corp&gt;' "${html}"
+  grep -F -- '--brand:#123456' "${html}"
+  grep -F 'CI, &quot;primary&quot;' "${html}"
+  grep -F 'class="rw">Read-write' "${html}"
+  grep -F 'Used recently' "${html}"
+}
+
+@test "github-deploy-key-inventory: rejects invalid branding before API calls" {
+  _run_script "${REPO_ROOT}/enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh" \
+    "export GITHUB_TOKEN=fake ENTERPRISE=my-enterprise BRAND_COLOR=blue;"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"BRAND_COLOR must be"* ]]
+}
+
+@test "github-deploy-key-inventory: paginates organizations repos and keys, retaining unknown metadata" {
+  _run_deploy_inventory pagination
+  [ "$status" -eq 0 ]
+  local inventory coverage
+  inventory=$(find "${MOCK_BIN}/reports" -name 'deploy_keys_*.csv')
+  coverage=$(find "${MOCK_BIN}/reports" -name 'deploy_key_coverage_*.csv')
+  [ "$(wc -l < "${coverage}" | tr -d ' ')" -eq 102 ]
+  grep -F '"my-org","my-org/app","ok",102' "${coverage}"
+  grep -F '"my-enterprise","my-org","my-org/app",101,"CI, ""primary"""' "${inventory}"
+  grep -F '"my-enterprise","my-org","my-org/app",102,"line' "${inventory}"
+  grep -F '"ssh-ed25519 CCCC","unknown","2026-01-03T00:00:00Z","unknown",true,true,"unknown"' "${inventory}"
+}
+
+@test "github-deploy-key-inventory: failed key listings are incomplete rather than empty" {
+  local scenario coverage
+  for scenario in forbidden missing invalid-status malformed wrong-shape; do
+    _run_deploy_inventory "${scenario}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Inventory is incomplete"* ]]
+    coverage=$(find "${MOCK_BIN}/reports" -name 'deploy_key_coverage_*.csv' | head -1)
+    grep -F '"my-org","my-org/app","error_listing_keys",""' "${coverage}"
+    grep -F '"my-org","my-org/no-keys","ok",0' "${coverage}"
+  done
+}
+
+@test "github-deploy-key-inventory: failed organization listings publish incomplete coverage" {
+  _run_deploy_inventory org-error
+  [ "$status" -eq 1 ]
+  local coverage
+  coverage=$(find "${MOCK_BIN}/reports" -name 'deploy_key_coverage_*.csv')
+  grep -F '"my-org","","error_listing_repositories",""' "${coverage}"
+}
+
+@test "github-deploy-key-inventory: GraphQL fallback stays enterprise scoped" {
+  _run_deploy_inventory graphql
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"trying GraphQL"* ]]
+  _run_deploy_inventory denied
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Cannot discover enterprise organizations"* ]]
+}
+
+@test "github-deploy-key-inventory: GraphQL pagination rejects partial and malformed discovery" {
+  _run_deploy_inventory graphql-pagination
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Scanning organization: org-1"* ]]
+  local scenario
+  for scenario in graphql-partial graphql-malformed; do
+    _run_deploy_inventory "${scenario}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Cannot discover enterprise organizations"* ]]
+    [[ "$output" != *"Scanning organization"* ]]
+  done
+}
