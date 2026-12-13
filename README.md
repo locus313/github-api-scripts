@@ -142,7 +142,7 @@ Each script is a self-contained utility designed for a specific task. Navigate t
 ### Folder Layout (Domain-Based)
 
 - `org-admin/`: `github-add-repo-collaborators-by-pattern`, `github-add-repo-permissions`, `github-archive-old-repos`, `github-auto-repo-creation`, `github-close-archived-repo-security-alerts`, `github-enable-issues`, `github-get-repo-list`, `github-import-repo`, `github-migrate-internal-repos-to-private`, `github-repo-from-template`
-- `enterprise/`: `github-add-enterprise-team-read-permissions`, `github-dockerfile-discovery`, `github-get-audit-log-by-ip`, `github-get-consumed-licenses`, `github-get-public-repos`, `github-increase-copilot-user-budget`, `github-install-enterprise-app`
+- `enterprise/`: `github-add-enterprise-team-read-permissions`, `github-deploy-key-inventory`, `github-dockerfile-discovery`, `github-get-audit-log-by-ip`, `github-get-consumed-licenses`, `github-get-public-repos`, `github-increase-copilot-user-budget`, `github-install-enterprise-app`
 - `reporting/`: `github-monthly-issues-report`, `github-repo-permissions-report`, `github-copilot-report`, `github-copilot-budget-advisor`, `github-enterprise-billing-report`, `github-enterprise-license-report`
 - `personal/`: `github-organize-stars`
 
@@ -1165,6 +1165,59 @@ cd enterprise/github-get-public-repos
 
 ---
 
+### Enterprise Deploy Key Inventory
+
+**Script:** `enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh`
+
+Inventories SSH deploy keys in every repository visible to the token across
+enterprise organizations, including private, internal, and archived repositories.
+Reports who added each key, when it was created, and its last use when GitHub
+provides that metadata.
+
+| Variable | Required | Description | Default |
+|----------|----------|-------------|---------|
+| `GITHUB_TOKEN` | Yes | Classic PAT with `repo`, `read:org`, and `read:enterprise` scopes | — |
+| `ENTERPRISE` | Yes | GitHub Enterprise slug | — |
+| `API_URL_PREFIX` | No | GitHub API base URL; use `https://github.example.com/api/v3` for GHES | `https://api.github.com` |
+| `API_VERSION` | No | REST API version supported by the host | `2026-03-10` |
+| `REPORT_DIR` | No | CSV and HTML output directory | `./reports` |
+| `STALE_DAYS` | No | Days without recorded use before a key is reported as stale | `90` |
+| `BRAND_LOGO`, `BRAND_NAME`, `BRAND_TITLE`, `BRAND_COLOR`, `BRAND_FOOTER`, `BRAND_CSS` | No | HTML report branding; see [Report theme hooks](#report-theme-hooks) | — |
+
+```bash
+export GITHUB_TOKEN="your_token"
+export ENTERPRISE="my-enterprise"
+./enterprise/github-deploy-key-inventory/github-deploy-key-inventory.sh
+```
+
+**Output:**
+
+- `deploy_keys_<timestamp>.csv`: enterprise, organization, repository, key ID,
+  title, public SSH key, creator (`added_by`), creation time, last-used time,
+  read-only access, verified status, and enabled status.
+- `deploy_key_coverage_<timestamp>.csv`: each discovered repository's scan status
+  and key count, including repositories with no keys and failed organization
+  listings. Inaccessible endpoints produce an incomplete report and exit 1.
+- `deploy_keys_<timestamp>.html`: branded, self-contained report with summary
+  cards (read-write keys, recently used, stale or no recorded use, scan errors),
+  a per-key table, and failed listings. The key column shows only the key type
+  and tail; the CSV keeps the full public key. Root class: `.report--deploy-keys`.
+
+The token's user needs admin access to every repository to list its deploy keys.
+Enterprise owner status alone does not grant this access. Authorize the token
+for organization SSO where required. Repositories hidden from the token cannot
+be detected, so a successful scan is not proof of full enterprise coverage.
+
+Creator, last use, and enabled status are `unknown` when absent or null;
+an unknown last-use time does **not** mean the key has never been used.
+Recent activity is limited to GitHub's `last_used` timestamp, not a history of
+clones, fetches, or pushes. Older GHES versions may omit this metadata; set
+`API_VERSION=2022-11-28` if the host does not support the default version.
+Organization discovery uses enterprise REST with GraphQL fallback, never
+`/user/orgs`, which could include unrelated organizations.
+
+---
+
 ### Organize Starred Repositories
 
 **Script:** `personal/github-organize-stars/github-organize-stars.sh`
@@ -1249,7 +1302,7 @@ fallback. Directory failures warn explicitly and return Unknown
 with a lookup status instead of selecting an unverified match.
 
 **Report branding:** `lib/github-report-branding.sh` is sourced after the common
-library by the Enterprise billing and license reports.
+library by the Enterprise billing, license, and deploy key inventory reports.
 `prepare_report_branding` initializes the seven `BRAND_*` options, validates
 colors and assets, and prepares `LOGO_URI`, `PALETTE_JSON`, `CSS_TEXT`, and the
 shared defaults from `lib/github-report-theme.css` for HTML rendering.
@@ -1293,8 +1346,8 @@ data-series colors. Status and unresolved colors are separate from that palette.
 ```
 
 Select the stylesheet with `BRAND_CSS=/path/to/brand.css` and the logo with
-`BRAND_LOGO=/path/to/logo.svg`. The root classes are `.report--license` and
-`.report--billing`; chart hooks include `.report-chart-frame`, `.report-chart`,
+`BRAND_LOGO=/path/to/logo.svg`. The root classes are `.report--license`,
+`.report--billing`, and `.report--deploy-keys`; chart hooks include `.report-chart-frame`, `.report-chart`,
 `.report-chart-bar`, `.report-chart-axis`, `.report-chart-grid`,
 `.report-chart-unresolved`, `.report-growth-increase`, and
 `.report-growth-decrease`. License charts also expose `.report-chart-label`
@@ -1353,6 +1406,7 @@ Each script is published as a **composite action**, so you can reference it dire
 |--------|-------------|
 | `enterprise/github-add-enterprise-team-read-permissions` | Grant read permissions to an enterprise team across all orgs |
 | `enterprise/github-dockerfile-discovery` | Discover Dockerfiles and extract `FROM` instructions across all enterprise orgs |
+| `enterprise/github-deploy-key-inventory` | Inventory SSH deploy keys, creator, creation time, last use, and scan coverage |
 | `enterprise/github-get-audit-log-by-ip` | Extract all Enterprise audit log events from a given source IP address |
 | `enterprise/github-get-consumed-licenses` | Report Enterprise consumed licence seat counts |
 | `enterprise/github-increase-copilot-user-budget` | Raise the Copilot AI credit budget for a single enterprise user |

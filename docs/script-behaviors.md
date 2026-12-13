@@ -28,6 +28,28 @@ Dismisses open Dependabot, code-scanning, and secret-scanning alerts on all arch
 
 Uses GitHub code-search API to find Dockerfiles across all enterprise orgs, then fetches and parses each file to extract `FROM` instructions (including multi-stage builds). Produces three timestamped reports in `REPORT_DIR`: a detail CSV, a summary CSV, and a plain-text summary. Supports `ORGS` override, `ORG_FILTER`/`ORG_EXCLUDE` regex filters (validated as syntactically correct ERE before use), and configurable sleep intervals (`SEARCH_SLEEP`, `CONTENT_SLEEP`). Both `gh_api` call sites handle sentinels: `__422__` or `__404__` on the code-search endpoint skips that org with a warning; `__404__` or `__422__` on the file-contents endpoint skips that individual file.
 
+### `github-deploy-key-inventory`
+
+Uses Bearer authentication and `gh_api` retries. Discovers enterprise organizations
+through paginated REST with checked GraphQL cursor pagination; deliberately
+avoids the shared resolver's `/user/orgs` fallback to keep enterprise scope.
+Paginates organization repositories and deploy keys at 100 items per page.
+Uses REST API version `2026-03-10` by default, overridable with `API_VERSION`
+for older GHES hosts. Native `added_by`, `created_at`, and `last_used` metadata
+provide creator, creation time, and last activity; unavailable optional values
+are `unknown`, not evidence of inactivity. Preserves false boolean values.
+Writes timestamped inventory and coverage CSVs and a branded HTML report to
+`REPORT_DIR`; rows are collected as JSON lines so all three outputs share one
+source. The HTML report uses `prepare_report_branding` and classes keys as
+recently used, stale (older than `STALE_DAYS`), or no recorded use. Repository
+admin access is required, including for read-only inventory. Failed listings
+(including 404/422 and invalid JSON) are recorded in coverage and cause exit 1
+after publishing partial reports. Hidden repositories cannot be detected.
+Uses explicit checked pagination because `gh_api_paginate` silently discards
+404/422 and malformed JSON.
+GraphQL discovery rejects errors and malformed connections on every page rather
+than publishing a partial organization list. GHES GraphQL uses `/api/graphql`.
+
 ### `github-enable-issues`
 
 Iterates all non-archived repos in an org and enables the Issues feature on any repo where it is disabled. Supports `--dry-run` to list affected repos without making changes.
