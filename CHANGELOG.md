@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This changelog is automatically maintained by [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/). Do not edit the versioned sections manually.
 
+## [1.13.0](https://github.com/locus313/github-api-scripts/compare/v1.12.0...v1.13.0) (2026-12-13)
+
+
+### Features
+
+* add enterprise deploy key inventory ([#77](https://github.com/locus313/github-api-scripts/issues/77)) ([2b8dc37](https://github.com/locus313/github-api-scripts/commit/2b8dc3758248ba454bae5bc0999278a0cd082f15))
+
 ## [1.12.0](https://github.com/locus313/github-api-scripts/compare/v1.11.0...v1.12.0) (2026-12-11)
 
 
