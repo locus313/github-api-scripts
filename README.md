@@ -662,29 +662,44 @@ az login   # optional; needed only for Entra ID department enrichment
 
 **Script:** `reporting/github-copilot-budget-advisor/github-copilot-budget-advisor.sh`
 
-Analyses per-user GitHub Copilot AI credit consumption over the last 30 days and recommends a Universal per-user budget limit. The recommendation is based on the 90th-percentile of actual usage, rounded up to the nearest 100 credits, so that ~90% of users can work without hitting the cap while outlier usage is still bounded.
+Analyses per-user GitHub Copilot AI credit consumption and compares budget recommendations with the enterprise's existing Universal and user budgets. The suggested Universal amount is based on the 90th percentile of observed usage, rounded up to the nearest 100 credits. The advisor prints a terminal summary and saves a self-contained HTML report. It never changes budget settings.
 
 **Prerequisites:**
 - **[curl](https://curl.se)** — HTTP client
 - **[jq](https://stedolan.github.io/jq)** — JSON processor
 - **[awk](https://www.gnu.org/software/gawk/)** — for statistical calculations (available by default on macOS and Linux)
 
-**Required variables:**
-```bash
-export GITHUB_ENTERPRISE="your-enterprise-slug"
+**Environment variables:**
 
-# GitHub auth — use one of:
-export GITHUB_TOKEN=ghp_yourtoken    # PAT with read:enterprise and manage_billing:enterprise scopes
-# OR: token is resolved automatically from an active gh auth session with the required scopes
-```
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `GITHUB_ENTERPRISE` | Yes, unless `--enterprise` is set | GitHub Enterprise slug |
+| `GITHUB_TOKEN` | Yes, unless resolved from `gh auth` | PAT with `read:enterprise` and `manage_billing:enterprise` |
+| `API_URL_PREFIX` | No | API base URL (default: `https://api.github.com`) |
+| `REPORT_DIR` | No | HTML output directory (default: `./reports`, relative to the working directory) |
+| `BRAND_LOGO` | No | Local PNG, JPEG, GIF, or SVG embedded in the report (requires `base64`) |
+| `BRAND_NAME` | No | Wordmark displayed above the report title |
+| `BRAND_TITLE` | No | HTML report title (default: `Copilot Budget Advisor`) |
+| `BRAND_COLOR` | No | Hex color for headings and the default chart bars, such as `#0969da` |
+| `BRAND_FOOTER` | No | Extra text in the report footer |
+| `BRAND_PALETTE` | No | Comma-separated hex colors for the usage chart |
+| `BRAND_CSS` | No | Local stylesheet applied after the default report styles |
 
 **Usage:**
 ```bash
 cd reporting/github-copilot-budget-advisor
 
-./github-copilot-budget-advisor.sh -e YOUR-ENTERPRISE
-./github-copilot-budget-advisor.sh -e YOUR-ENTERPRISE --days 14
+export GITHUB_ENTERPRISE=my-enterprise
+export BRAND_NAME='Acme Corp'
+export BRAND_COLOR='#0969da'
+./github-copilot-budget-advisor.sh --days 14
 ```
+
+Open `./reports/copilot-budget-advisor-<enterprise>-<UTC timestamp>.html` in
+a browser. The report contains user logins and budget amounts, so share it
+only with people authorized to see enterprise billing data. In GitHub Actions,
+pass `report-dir` and any `brand-*` inputs, then upload the HTML file from
+that directory if you need to keep it after the job.
 
 **Options:**
 
@@ -698,11 +713,12 @@ cd reporting/github-copilot-budget-advisor
 - Fetches per-user AI credit consumption for the current billing month and, when the look-back window extends into it, the previous month (prorated by days)
 - Calculates usage distribution: P50, P75, P90, P95, and max
 - Recommends the P90 value rounded up to the nearest 100 as the Universal baseline budget
-- Lists the top consumers (users above P90) so you can decide whether to adjust the suggestion up or down
-- Shows the exact navigation path in GitHub to create the budget
+- Lists active Universal and user budgets for Copilot AI credits. It shows whether the Universal recommendation matches an existing budget or would require creating or editing one.
+- Suggests increasing an existing user budget only when that user's observed usage exceeds it. For users without a user budget, it suggests creating one only when usage exceeds the proposed Universal amount.
+- If existing budgets cannot be verified, warns and still reports usage and the Universal estimate, without suggesting budget creation or edits.
 
 > [!IMPORTANT]
-> Requires a PAT with `read:enterprise` and `manage_billing:enterprise` scopes. Set `GITHUB_TOKEN` before executing (or have an active `gh` auth session with those scopes).
+> Requires a PAT with `read:enterprise` and `manage_billing:enterprise` scopes. Set `GITHUB_TOKEN` before executing (or have an active `gh` auth session with those scopes). The token owner must have access to view enterprise budgets.
 
 > [!NOTE]
 > 1 AI credit ≈ $0.01 USD. Code completions are **not** billed in AI credits and are not included in this analysis. The budget tracks both included and additional (overage) usage.
@@ -1425,7 +1441,7 @@ Each script is published as a **composite action**, so you can reference it dire
 | `reporting/github-monthly-issues-report` | Generate an HTML report of issues created within a date range |
 | `reporting/github-repo-permissions-report` | Export repository collaborator/team permissions and branch-approval bypass actors to CSV |
 | `reporting/github-copilot-report` | GitHub Copilot Enterprise licence and AI credit usage report, optionally enriched with Entra ID or JumpCloud department data |
-| `reporting/github-copilot-budget-advisor` | Analyse per-user Copilot AI credit consumption and recommend a Universal per-user budget limit |
+| `reporting/github-copilot-budget-advisor` | Generate a branded HTML report comparing Copilot AI credit recommendations with existing budgets |
 | `reporting/github-enterprise-billing-report` | Generate HTML, PDF, and CSV enterprise billing reports per billing product with growth charts |
 | `reporting/github-enterprise-license-report` | Generate HTML, JSON, and text reports of Enterprise and Security licenses by department with billing evidence |
 

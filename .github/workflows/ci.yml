@@ -34,5 +34,7 @@ jobs:
             --exclude=SC2034,SC1091 \
             --shell=bash
 
-      - name: Run unit tests
+      - name: Run unit tests and report browser check
+        env:
+          REPORT_TEST_CHROME: google-chrome
         run: bats tests/
