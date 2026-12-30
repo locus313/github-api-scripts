@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This changelog is automatically maintained by [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/). Do not edit the versioned sections manually.
 
+## [1.14.0](https://github.com/locus313/github-api-scripts/compare/v1.13.0...v1.14.0) (2026-12-30)
+
+
+### Features
+
+* add branded Copilot budget advisory reports ([#79](https://github.com/locus313/github-api-scripts/issues/79)) ([308b8a1](https://github.com/locus313/github-api-scripts/commit/308b8a1f29dbb5de37e48bfa2116dca1c4ce4516))
+
 ## [1.13.0](https://github.com/locus313/github-api-scripts/compare/v1.12.0...v1.13.0) (2026-12-13)
 
 
