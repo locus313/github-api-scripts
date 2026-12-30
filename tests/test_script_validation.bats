@@ -669,6 +669,138 @@ AUDIT_IP_SCRIPT="${REPO_ROOT}/enterprise/github-get-audit-log-by-ip/github-get-a
   [[ "$output" != *"--days must be"* ]]
 }
 
+_run_budget_advisor() {
+  cp "${BATS_TEST_DIRNAME}/mock_curl_copilot_budget.sh" "$MOCK_BIN/curl"
+  chmod +x "$MOCK_BIN/curl"
+  export MOCK_CURL_BASE="${BATS_TEST_DIRNAME}/mock_curl.sh"
+  export MOCK_BUDGETS="$1"
+  export REPORT_DIR="${BATS_TEST_TMPDIR}/advisor reports"
+  _run_script "${2:-${REPO_ROOT}/reporting/github-copilot-budget-advisor/github-copilot-budget-advisor.sh}" \
+    "export GITHUB_TOKEN=fake GITHUB_ENTERPRISE=my-ent;" "--days 1"
+}
+
+_check_budget_report_in_chrome() {
+  local html probe="${BATS_TEST_TMPDIR}/budget-contrast.html"
+  html=$(< "$1")
+  printf '%s\n' "${html%</body></html>}" '<script>
+    const metadata = document.querySelector("time").parentElement;
+    const rgb = color => color.match(/[\d.]+/g).map(Number);
+    let surface = metadata;
+    while (surface && getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") {
+      surface = surface.parentElement;
+    }
+    const bg = rgb(getComputedStyle(surface).backgroundColor);
+    const alpha = Number(getComputedStyle(metadata).opacity);
+    const fg = rgb(getComputedStyle(metadata).color).map((value, i) => value * alpha + bg[i] * (1 - alpha));
+    const luminance = color => color.reduce((sum, channel, i) => {
+      const v = channel / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const levels = [luminance(fg), luminance(bg)];
+    const ratio = (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
+    const root = document.documentElement;
+    const overflow = root.scrollWidth > root.clientWidth;
+    const result = root.clientWidth <= 520 && !overflow && ratio >= 4.5;
+    document.body.textContent = `Readability ${result ? "PASS" : "FAIL"}: contrast=${ratio.toFixed(2)}:1 viewport=${root.clientWidth}px overflow=${overflow}`;
+  </script></body></html>' > "$probe"
+  run "$REPORT_TEST_CHROME" --headless --disable-background-networking --no-first-run \
+    --user-data-dir="${BATS_TEST_TMPDIR}/chrome-profile" --window-size=500,850 \
+    --dump-dom "file://${probe}"
+  [ "$status" -eq 0 ]
+  local result
+  result=$(printf '%s\n' "$output" | grep -oE 'Readability (PASS|FAIL): contrast=[0-9.]+:1 viewport=[0-9]+px overflow=(true|false)') || {
+    printf '%s\n' "$output"
+    return 1
+  }
+  printf '%s\n' "$result"
+  [[ "$result" == "Readability PASS:"* ]]
+}
+
+@test "github-copilot-budget-advisor: compares existing Universal and user budgets across pages" {
+  _run_budget_advisor existing
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Current Universal budget: $60.00 per user'* ]]
+  [[ "$output" == *'Suggested Universal budget: $40.00 per user  (4000 credits)'* ]]
+  [[ "$output" == *"Edit the existing Universal budget"* ]]
+  [[ "$output" != *'$900.00'* ]]
+  [[ "$output" == *'COVERED: $75.00'* ]]
+  [[ "$output" != *'$99.00'* ]]
+  printf '%s\n' "$output" | grep -Eq '^  needs-raise +1200 +\$12\.00 +\$10\.00 +\$20\.00 +Update$'
+  printf '%s\n' "$output" | grep -Eq '^  outlier +6500 +\$65\.00 +None +\$70\.00 +Create$'
+  [[ "$output" != *$'\n  covered '* ]]
+}
+
+@test "github-copilot-budget-advisor: recommends creation when the API confirms no budgets" {
+  _run_budget_advisor empty
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No active Universal budget found"* ]]
+  [[ "$output" == *"No active user budgets found"* ]]
+  [[ "$output" == *"Create a Universal budget"* ]]
+  printf '%s\n' "$output" | grep -Eq '^  covered +5500 +\$55\.00 +None +\$60\.00 +Create$'
+}
+
+@test "github-copilot-budget-advisor: does not infer missing budgets if a page fails" {
+  _run_budget_advisor unavailable
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Budget list page 2 is unavailable (404)"* ]]
+  [[ "$output" == *"Could not verify existing AI credit budgets"* ]]
+  [[ "$output" == *"Suggested Universal budget"* ]]
+  [[ "$output" != *'Current Universal budget: $60.00'* ]]
+  [[ "$output" != *"Create a Universal budget"* ]]
+  [[ "$output" != *"Individual user budget suggestions"* ]]
+  local html=("$REPORT_DIR"/copilot-budget-advisor-my-ent-*.html)
+  [ "${#html[@]}" -eq 1 ]
+  grep -Fq 'Existing budgets could not be verified' "${html[0]}"
+  grep -Fq 'Suggested Universal budget</h3><p class="n">$40.00' "${html[0]}"
+  ! grep -Eq 'Not configured|Recommended budget changes' "${html[0]}"
+}
+
+@test "github-copilot-budget-advisor: writes a self-contained branded HTML budget report" {
+  export BRAND_NAME='Acme & Partners' BRAND_TITLE='Copilot <Budget> Review'
+  export BRAND_COLOR='#123456' BRAND_PALETTE='#654321,#234567'
+  export BRAND_FOOTER='Internal <review>'
+  export BRAND_LOGO="${BATS_TEST_TMPDIR}/logo.svg" BRAND_CSS="${BATS_TEST_TMPDIR}/brand.css"
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' > "$BRAND_LOGO"
+  printf '%s\n' \
+    '@import url("data:text/css,body%7B--test-brand-import%3A1%7D");' \
+    ':root{--report-page:#fafafa}' \
+    'header{color:#fff;background:#653fee linear-gradient(115deg,#4303a9,#653fee)}' \
+    'header p{opacity:.85}' > "$BRAND_CSS"
+  # Only ship the script and its shared runtime files into this test checkout.
+  local snapshot="${BATS_TEST_TMPDIR}/snapshot"
+  local advisor="reporting/github-copilot-budget-advisor"
+  mkdir -p "$snapshot/$advisor" "$snapshot/lib"
+  cp "${REPO_ROOT}/${advisor}/github-copilot-budget-advisor.sh" "$snapshot/$advisor/"
+  cp "${REPO_ROOT}/lib/"{github-common.sh,github-report-branding.sh,github-report-theme.css} "$snapshot/lib/"
+  _run_budget_advisor existing "${snapshot}/${advisor}/github-copilot-budget-advisor.sh"
+  [ "$status" -eq 0 ]
+  local html=("$REPORT_DIR"/copilot-budget-advisor-my-ent-*.html)
+  [ "${#html[@]}" -eq 1 ]
+  [[ "$output" == *"HTML report written: ${html[0]}"* ]]
+  grep -Fq '<img class="logo" src="data:image/svg+xml;base64,' "${html[0]}"
+  grep -Fq '<figure class="chart"><figcaption>' "${html[0]}"
+  grep -Fq '<style>@import url("data:text/css,' "${html[0]}"
+  grep -Fq 'Acme &amp; Partners' "${html[0]}"
+  grep -Fq '<h1>Copilot &lt;Budget&gt; Review</h1>' "${html[0]}"
+  grep -Fq 'Internal &lt;review&gt;' "${html[0]}"
+  grep -Fq -- '--report-heading:#123456' "${html[0]}"
+  grep -Fq 'background:#654321' "${html[0]}"
+  grep -Fq -- '--report-page:#fafafa' "${html[0]}"
+  awk '
+    /<main>/ { in_main = 1 }
+    /Look-back: 1 day \(/ { seen++; if (!in_main) in_banner = 1 }
+    END { exit !(seen == 1 && !in_banner) }
+  ' "${html[0]}"
+  grep -Fq 'Current Universal budget</h3><p class="n">$60.00' "${html[0]}"
+  grep -Fq 'Suggested Universal budget</h3><p class="n">$40.00' "${html[0]}"
+  grep -Fq '<th scope="row">COVERED</th><td>$75.00</td>' "${html[0]}"
+  grep -Fq '<th scope="row">needs-raise</th><td>1200</td><td>$12.00</td><td>$10.00</td><td>$20.00</td><td>Update</td>' "${html[0]}"
+  grep -Fq '<th scope="row">outlier</th><td>6500</td><td>$65.00</td><td>None</td><td>$70.00</td><td>Create</td>' "${html[0]}"
+  if [[ -n "${REPORT_TEST_CHROME:-}" ]]; then
+    _check_budget_report_in_chrome "${html[0]}"
+  fi
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # reporting/github-enterprise-billing-report
 # ═══════════════════════════════════════════════════════════════════════════════

@@ -3,8 +3,9 @@
 # github-copilot-budget-advisor.sh
 #
 # Analyses per-user GitHub Copilot AI credit consumption over the last 30 days
-# and recommends a Universal per-user budget limit for the Copilot billing
-# budget feature (Enterprise → Policies → Budgets → Users).
+# and compares its recommendations with existing Universal and user budgets
+# (Enterprise → Policies → Copilot → Budgets). Prints a summary and writes a
+# self-contained HTML report. Does not change budgets.
 #
 # Usage:
 #   export GITHUB_TOKEN=ghp_yourtoken
@@ -22,19 +23,27 @@
 #                       OR resolved automatically from an active gh auth session.
 #   GITHUB_ENTERPRISE   Required. GitHub Enterprise slug
 #   API_URL_PREFIX      Optional. GitHub API base URL (default: https://api.github.com)
+#   REPORT_DIR          Optional. HTML output directory (default: ./reports)
+#   BRAND_LOGO          Optional. Path to a PNG, JPEG, GIF, or SVG logo
+#   BRAND_NAME          Optional. Wordmark text
+#   BRAND_TITLE         Optional. HTML report title (default: Copilot Budget Advisor)
+#   BRAND_COLOR         Optional. Hex accent color
+#   BRAND_FOOTER        Optional. Extra footer text
+#   BRAND_PALETTE       Optional. Comma-separated hex chart colors
+#   BRAND_CSS           Optional. Path to a custom stylesheet
 #
 # Budget recommendation logic:
 #   The script calculates per-user AI credit consumption across the look-back
 #   window, then recommends the 90th-percentile value rounded up to the nearest
-#   100 credits as the Universal baseline. This covers ~90% of users without
-#   interruption while capping the top 10%.
+#   100 credits as the suggested Universal budget.
 #
 #   1 AI credit ≈ $0.01 USD. Code completions are NOT billed in AI credits.
 #
 # Requirements:
-#   - curl
-#   - jq
-#   - awk
+#   - Bash 4+, curl, jq, awk
+#   - cat, cut, date, dirname, grep, mkdir, mktemp, mv, rm, sed, sort, tail, tr, wc
+#   - base64 (when BRAND_LOGO is set)
+#   - gh (optional, for authentication)
 # =============================================================================
 
 set -euo pipefail
@@ -42,11 +51,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib/github-common.sh
 source "${SCRIPT_DIR}/../../lib/github-common.sh"
+# shellcheck source=../../lib/github-report-branding.sh
+source "${SCRIPT_DIR}/../../lib/github-report-branding.sh"
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 GITHUB_ENTERPRISE="${GITHUB_ENTERPRISE:-}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 API_URL_PREFIX="${API_URL_PREFIX:-https://api.github.com}"
+REPORT_DIR="${REPORT_DIR:-./reports}"
 LOOKBACK_DAYS=30
 
 # ── Help ──────────────────────────────────────────────────────────────────────
@@ -55,7 +67,10 @@ usage() {
 Usage: github-copilot-budget-advisor.sh [OPTIONS]
 
 Analyses per-user GitHub Copilot AI credit consumption over the last 30 days
-and recommends a Universal per-user budget limit.
+and compares budget recommendations with existing Universal and user budgets.
+Prints a terminal summary and saves a self-contained HTML report in REPORT_DIR
+(default: ./reports). The report supports BRAND_LOGO, BRAND_NAME, BRAND_TITLE,
+BRAND_COLOR, BRAND_FOOTER, BRAND_PALETTE, and BRAND_CSS.
 
 Authentication:
   GitHub  →  export GITHUB_TOKEN=ghp_yourtoken
@@ -117,6 +132,7 @@ require_command jq
 require_command awk
 
 require_env_var GITHUB_TOKEN
+prepare_report_branding
 validate_github_token "bearer"
 
 # ── Date arithmetic (portable: BSD/macOS and GNU/Linux) ───────────────────────
@@ -165,6 +181,58 @@ if [[ "$SEAT_COUNT" -eq 0 ]]; then
 fi
 
 print_status "Found ${SEAT_COUNT} unique licensed user(s)."
+
+# The budget list uses has_next_page, not Link headers.
+fetch_ai_budgets() {
+    local page=1 response next_page rows today
+    today=$(date -u +%Y-%m-%d) || return 1
+    while :; do
+        response=$(gh_api \
+            "/enterprises/${GITHUB_ENTERPRISE}/settings/billing/budgets?per_page=100&page=${page}" \
+            --api-version 2026-03-10) || return 1
+        if [[ "$response" == "__404__" || "$response" == "__422__" ]]; then
+            print_warning "Budget list page ${page} is unavailable (${response//_/})." >&2
+            return 1
+        fi
+        next_page=$(jq -er '
+            if (.budgets | type) == "array" and
+               (.has_next_page == null or (.has_next_page | type) == "boolean")
+            then (.has_next_page // false | tostring)
+            else error("Invalid budget list response")
+            end
+        ' <<< "$response") || return 1
+        rows=$(jq -c --arg today "$today" '
+            .budgets[]
+            | select(.budget_product_sku == "ai_credits")
+            | select(.budget_scope == "multi_user_customer" or .budget_scope == "user")
+            | select((.expires_at // $today) >= $today)
+            | if (.budget_amount | type) != "number" or .budget_amount < 0 or
+                  (.budget_amount | floor) != .budget_amount or
+                  (.budget_scope == "user" and ((.user | type) != "string" or .user == ""))
+              then error("Invalid AI credit budget")
+              else .
+              end
+        ' <<< "$response") || return 1
+        printf '%s\n' "$rows"
+        [[ "$next_page" == "true" ]] || break
+        page=$(( page + 1 ))
+    done
+}
+
+print_status "Fetching existing enterprise AI credit budgets..."
+if _budgets=$(fetch_ai_budgets | jq -sc '
+    group_by(if .budget_scope == "user" then (.user | ascii_downcase) else "" end)
+    | if any(.[]; length > 1) then error("Multiple active AI credit budgets for the same scope and user")
+      else map(.[0])
+      end
+'); then
+    _budgets_verified=true
+    _universal_amount=$(jq -r '.[] | select(.budget_scope == "multi_user_customer") | .budget_amount' <<< "$_budgets")
+    _user_budgets=$(jq -r '.[] | select(.budget_scope == "user") | [.user, .budget_amount] | @tsv' <<< "$_budgets")
+else
+    _budgets_verified=false
+    print_warning "Could not verify existing AI credit budgets. Check enterprise budget access and token scopes."
+fi
 
 # ── Fetch per-user AI credit usage ────────────────────────────────────────────
 print_status "Fetching AI credit usage for the last ${LOOKBACK_DAYS} days (${_WINDOW_START_LABEL})..."
@@ -299,6 +367,59 @@ _affected_p75=$(_count_above "$_p75")
 _affected_p90=$(_count_above "$_p90")
 _affected_p95=$(_count_above "$_p95")
 
+_distribution=$(
+    printf '%s\t%d\t%s\t%d\n' \
+        P50 "$_p50" "\$$(_to_usd "$_p50")" "$_affected_p50" \
+        P75 "$_p75" "\$$(_to_usd "$_p75")" "$_affected_p75" \
+        P90 "$_p90" "\$$(_to_usd "$_p90")" "$_affected_p90" \
+        P95 "$_p95" "\$$(_to_usd "$_p95")" "$_affected_p95" \
+        Max "$_max" "\$$(_to_usd "$_max")" 0
+)
+
+if [[ "$_budgets_verified" != "true" ]]; then
+    _universal_advice="Usage-based estimate only. Verify existing budgets in GitHub before making changes."
+elif [[ -z "$_universal_amount" ]]; then
+    _universal_advice="Create a Universal budget if you want to apply this recommendation."
+elif (( _universal_amount * 100 == _suggested )); then
+    _universal_advice="The existing Universal budget matches this recommendation."
+else
+    _universal_advice="Edit the existing Universal budget only if you want to adopt the suggested amount."
+fi
+
+individual_suggestions() {
+    local login amount current action credits usage
+    local -A user_budget_amounts=()
+    while IFS=$'\t' read -r login amount; do
+        [[ -n "$login" ]] || continue
+        user_budget_amounts["${login,,}"]="$amount"
+    done <<< "$_user_budgets"
+
+    while IFS=$'\t' read -r usage login; do
+        amount="${user_budget_amounts[${login,,}]:-}"
+        if [[ -n "$amount" ]]; then
+            (( usage > amount * 100 )) || continue
+            current=$(printf '$%d.00' "$amount")
+            action=Update
+        else
+            (( usage > _suggested )) || continue
+            current=None
+            action=Create
+        fi
+        credits=$(( (usage + 999) / 1000 * 1000 ))
+        printf '%s\t%d\t%s\t%s\t%s\t%s\n' \
+            "$login" "$usage" "\$$(_to_usd "$usage")" "$current" "\$$(_to_usd "$credits")" "$action"
+    done < <(
+        for login in "${!_USER_30D[@]}"; do
+            printf '%d\t%s\n' "${_USER_30D[$login]}" "$login"
+        done | sort -rn
+    )
+}
+
+_recommendations=""
+if [[ "$_budgets_verified" == "true" ]]; then
+    _recommendations=$(individual_suggestions)
+fi
+
 # ── Console output ────────────────────────────────────────────────────────────
 echo ""
 echo "═══════════════════════════════════════════════════════════════════"
@@ -314,31 +435,47 @@ echo ""
 echo "  ── Per-user usage distribution ───────────────────────────────────"
 printf "  %-6s  %8s  %7s  %-s\n" "Pctile" "Credits" "USD" "Users that would exceed this limit"
 printf "  %-6s  %8s  %7s  %-s\n" "──────" "────────" "───────" "──────────────────────────────────"
-printf "  %-6s  %8d  %7s  %d of %d (%.0f%%)\n" \
-       "P50"  "$_p50"  "\$$(_to_usd "$_p50")"  "$_affected_p50" "$_count" \
-       "$(awk "BEGIN { printf \"%.0f\", ${_affected_p50} / ${_count} * 100 }")"
-printf "  %-6s  %8d  %7s  %d of %d (%.0f%%)\n" \
-       "P75"  "$_p75"  "\$$(_to_usd "$_p75")"  "$_affected_p75" "$_count" \
-       "$(awk "BEGIN { printf \"%.0f\", ${_affected_p75} / ${_count} * 100 }")"
-printf "  %-6s  %8d  %7s  %d of %d (%.0f%%)\n" \
-       "P90"  "$_p90"  "\$$(_to_usd "$_p90")"  "$_affected_p90" "$_count" \
-       "$(awk "BEGIN { printf \"%.0f\", ${_affected_p90} / ${_count} * 100 }")"
-printf "  %-6s  %8d  %7s  %d of %d (%.0f%%)\n" \
-       "P95"  "$_p95"  "\$$(_to_usd "$_p95")"  "$_affected_p95" "$_count" \
-       "$(awk "BEGIN { printf \"%.0f\", ${_affected_p95} / ${_count} * 100 }")"
-printf "  %-6s  %8d  %7s  %s\n" \
-       "Max"  "$_max"  "\$$(_to_usd "$_max")"  "0 (no cap on current patterns)"
+while IFS=$'\t' read -r _label _credits _usd _affected; do
+    if [[ "$_label" == "Max" ]]; then
+        printf "  %-6s  %8d  %7s  %s\n" "$_label" "$_credits" "$_usd" "0 (no cap on current patterns)"
+    else
+        printf "  %-6s  %8d  %7s  %d of %d (%.0f%%)\n" \
+               "$_label" "$_credits" "$_usd" "$_affected" "$_count" \
+               "$(awk -v affected="$_affected" -v count="$_count" 'BEGIN { printf "%.0f", affected / count * 100 }')"
+    fi
+done <<< "$_distribution"
 echo ""
+
+if [[ "$_budgets_verified" == "true" ]]; then
+    echo "  ── Existing AI credit budgets ─────────────────────────────────────"
+    if [[ -n "$_universal_amount" ]]; then
+        printf "  Current Universal budget: \$%d.00 per user\n" "$_universal_amount"
+    else
+        echo "  No active Universal budget found."
+    fi
+    if [[ -n "$_user_budgets" ]]; then
+        echo "  Active user budgets:"
+        while IFS=$'\t' read -r _login _amount; do
+            printf "    %s: \$%d.00\n" "$_login" "$_amount"
+        done <<< "$_user_budgets"
+    else
+        echo "  No active user budgets found."
+    fi
+    echo ""
+fi
 
 echo "  ── Suggested Universal budget ────────────────────────────────────"
 printf "  \033[1m\$%s per user\033[0m  (%d credits)\n\n" "$_suggested_usd" "$_suggested"
 echo "  Based on: P90 (${_p90} credits) rounded up to the nearest 100."
-echo "  ~90% of users stay within this limit; the top 10% are capped."
-echo ""
-echo "  To set this in GitHub:"
-echo "    Enterprise → Policies → Copilot → Budgets → Create budget"
-echo "    Scope: Users  |  Type: Universal"
-printf "    Budget amount: \033[1m\$%s\033[0m per user\n" "$_suggested_usd"
+printf '  %s\n' "$_universal_advice"
+if [[ "$_budgets_verified" == "true" ]]; then
+    if [[ -z "$_universal_amount" ]]; then
+        echo "    Enterprise → Policies → Copilot → Budgets → Create budget"
+        echo "    Scope: Users  |  Type: Universal"
+    elif (( _universal_amount * 100 != _suggested )); then
+        echo "    Enterprise → Policies → Copilot → Budgets"
+    fi
+fi
 echo ""
 printf "  Adjust upward   → \$%s / user (P95, %d credits) for minimal disruption.\n" \
        "$_p95_usd" "$_p95_suggested"
@@ -349,44 +486,124 @@ echo "  1 AI credit = \$0.01 USD. Code completions are NOT billed in AI credits.
 echo "  Budget tracks both included and additional (overage) usage."
 echo ""
 
-# Individual budget suggestion: 30-day usage rounded up to the nearest $10
-# (1000 credits), giving a small natural buffer over observed usage.
-_individual_budget() {
-    awk "BEGIN { v=$1; print (v==0) ? 1000 : int((v + 999) / 1000) * 1000 }"
-}
-
-# Top consumers above P90 → candidates for Individual user budgets
-if [[ "$_affected_p90" -gt 0 ]]; then
-    _p90_usd_label=$(_to_usd "$_p90")
+if [[ -n "$_recommendations" ]]; then
     echo "  ── Individual user budget suggestions ────────────────────────────"
-    printf "  These %d user(s) exceed the Universal budget (\$%s) and should each\n" \
-           "$_affected_p90" "$_suggested_usd"
-    echo "  receive an Individual user budget to avoid being blocked."
+    printf "  Usage exceeds the existing user budget or, if none exists, the suggested Universal budget (\$%s).\n\n" \
+           "$_suggested_usd"
+    printf "  %-32s  %14s  %9s  %12s  %12s  %s\n" \
+           "Login" "Credits (${LOOKBACK_DAYS}d)" "USD" "Current user" "Suggested" "Action"
+    while IFS=$'\t' read -r _login _usage _usd _current _recommended _action; do
+        printf "  %-32s  %14d  %9s  %12s  %12s  %s\n" \
+               "$_login" "$_usage" "$_usd" "$_current" "$_recommended" "$_action"
+    done <<< "$_recommendations"
     echo ""
-    printf "  %-32s  %14s  %9s  %16s\n" \
-           "Login" "Credits (${LOOKBACK_DAYS}d)" "USD" "Suggested budget"
-    printf "  %-32s  %14s  %9s  %16s\n" \
-           "────────────────────────────────" "──────────────" "─────────" "────────────────"
-    while IFS=$'\t' read -r _usage _login; do
-        [[ -z "$_login" || "$_usage" -le "$_p90" ]] && continue
-        _ind_cr=$(_individual_budget "$_usage")
-        _ind_usd=$(_to_usd "$_ind_cr")
-        printf "  %-32s  %14d  %9s  %16s\n" \
-               "$_login" "$_usage" "\$$(_to_usd "$_usage")" "\$${_ind_usd} / user"
-    done < <(
-        for _l in "${!_USER_30D[@]}"; do
-            printf '%d\t%s\n' "${_USER_30D[$_l]}" "$_l"
-        done | sort -rn
-    )
-    echo ""
-    echo "  Suggested budget = 30-day usage rounded up to the nearest \$10."
-    echo "  Individual budgets take precedence over the Universal baseline."
-    echo ""
-    echo "  To set each individual budget in GitHub:"
-    echo "    Enterprise → Policies → Copilot → Budgets → Create budget"
-    echo "    Scope: Users  |  Type: Individual user  |  Select user  |  Amount: see above"
+    echo "  Suggested amounts round look-back usage up to the nearest \$10."
+    echo "  To apply a suggestion, open Enterprise → Policies → Copilot → Budgets."
+    echo "  Edit the user's existing budget or create an Individual user budget as indicated."
     echo ""
 fi
 
-print_success "Universal budget: \$${_suggested_usd} per user  (${_suggested} credits)"
-echo ""
+JQ_HTML='
+def esc: tostring | @html;
+def rows: split("\n") | map(select(length > 0) | split("\t"));
+def table($label; $headings; $rows):
+    "<div class=\"table-wrap\" role=\"region\" aria-label=\"\($label | esc)\" tabindex=\"0\"><table>"
+    + "<caption>\($label | esc)</caption><thead><tr>"
+    + ([$headings[] | "<th scope=\"col\">\(esc)</th>"] | join(""))
+    + "</tr></thead><tbody>"
+    + ([$rows[] | "<tr><th scope=\"row\">\(.[0] | esc)</th>"
+        + ([.[1:][] | "<td>\(esc)</td>"] | join("")) + "</tr>"] | join("\n"))
+    + "</tbody></table></div>";
+
+($distribution | rows) as $usage
+| ($usage[-1][1] | tonumber | if . == 0 then 1 else . end) as $max
+| ($budgets | rows) as $user_budgets
+| ($recommendations | rows) as $suggestions
+| [
+    "<!doctype html>",
+    "<html lang=\"en\" class=\"report report--budget-advisor\"><head>",
+    "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+    "<title>\($title | esc): \($enterprise | esc)</title>",
+    "<style>",
+    "*{box-sizing:border-box}body{max-width:1050px;margin:2rem auto;padding:0 1.25rem;line-height:1.55}",
+    "header{border-bottom:3px solid;padding-bottom:1rem}header p{margin:.4rem 0}h1{font-size:clamp(1.6rem,4vw,2.4rem);line-height:1.2;margin:.4rem 0;overflow-wrap:anywhere}",
+    ".eyebrow{font-size:.8rem;text-transform:uppercase;letter-spacing:.12em;font-weight:650}.brand{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;font-weight:650;overflow-wrap:anywhere}.brand img{width:auto;max-width:100%;object-fit:contain}",
+    "section{margin:1.75rem 0}h2{font-size:1.3rem;margin:0 0 .75rem}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.card{border:1px solid;padding:.85rem 1rem}.card h3{margin:0;font-size:.95rem}.card p{margin:.25rem 0}.card .n{font-size:1.5rem;font-weight:700}",
+    ".note{border-left:4px solid;padding:.65rem 1rem}.note p{margin:.25rem 0}table{border-collapse:collapse;width:100%;margin:.75rem 0;font-size:.9rem}caption{text-align:left;font-weight:650;margin-bottom:.35rem}th,td{text-align:left;border:1px solid;padding:.45rem .6rem}td{overflow-wrap:anywhere}",
+    "figure{margin:1rem 0}figcaption{font-weight:650}.chart-row{display:grid;grid-template-columns:3rem minmax(0,1fr) 5rem;align-items:center;gap:.6rem;margin:.45rem 0;font-variant-numeric:tabular-nums}.chart-row span:last-child{text-align:right}.chart-track{background:var(--report-surface-muted);border-radius:3px;overflow:hidden}.chart-bar{display:block;height:.75rem;border-radius:3px}",
+    "footer{border-top:1px solid;margin-top:1.5rem;padding:1rem 0;font-size:.85rem}",
+    "@media print{body{margin:0;padding:0;max-width:none}figure,.card,tr{break-inside:avoid}thead{display:table-header-group}.chart-bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}",
+    $theme,
+    (if $color == "" then "" else ":root{--brand:\($color);--report-heading:\($color)}" end),
+    "</style>",
+    (if $css == "" then "" else "<style>\($css)</style>" end),
+    "</head><body><header>",
+    (if $name == "" and $logo == "" then "" else "<div class=\"brand\">"
+        + (if $logo == "" then "" else "<img class=\"logo\" src=\"\($logo | esc)\" alt=\"\(if $name == "" then "Brand logo" else "" end)\">" end)
+        + ($name | esc) + "</div>" end),
+    "<p class=\"eyebrow\">GitHub Enterprise | Copilot AI credits</p><h1>\($title | esc)</h1>",
+    "<p>Enterprise: <strong>\($enterprise | esc)</strong></p>",
+    "</header><main><section><h2>Budget overview</h2>",
+    "<p>Generated <time datetime=\"\($generated | esc)\">\($generated | esc)</time> | Look-back: \($days | esc) \(if $days == "1" then "day" else "days" end) (\($window | esc))</p>",
+    "<div class=\"cards\">",
+    "<article class=\"card\"><h3>Current Universal budget</h3><p class=\"n\">\(if $verified | not then "Unverified" elif $current == "" then "Not configured" else "$\($current | esc).00" end)</p></article>",
+    "<article class=\"card\"><h3>Suggested Universal budget</h3><p class=\"n\">$\($suggested | esc)</p><p>Per user, based on the 90th percentile rounded up to the next 100 credits.</p></article>",
+    "<article class=\"card\"><h3>Licensed users</h3><p class=\"n\">\($users | esc)</p></article>",
+    "<article class=\"card\"><h3>Total AI credits</h3><p class=\"n\">\($total | esc)</p><p>\($mean | esc) average per user</p></article></div>",
+    "<div class=\"note\(if $verified then "" else " warning" end)\">"
+        + (if $verified then "" else "<p><strong>Existing budgets could not be verified.</strong></p>" end)
+        + "<p>\($advice | esc)</p></div>",
+    "<p>Alternative Universal amounts: $\($p75 | esc) per user at P75 or $\($p95 | esc) at P95.</p>",
+    (if $usage_errors == "0" then "" else "<p class=\"note warning\">\($usage_errors | esc) billing API calls returned empty responses. Usage estimates may be incomplete.</p>" end),
+    "</section><section><h2>Per-user usage distribution</h2>",
+    "<figure class=\"chart\"><figcaption>Observed usage by percentile in AI credits</figcaption><div aria-hidden=\"true\">",
+    ([$usage | to_entries[]
+        | .key as $index | .value as $row
+        | (if ($palette | length) > 0 then $palette[$index % ($palette | length)] else "var(--brand, #0969da)" end) as $fill
+        | "<div class=\"chart-row\"><span>\($row[0] | esc)</span><span class=\"chart-track\"><span class=\"chart-bar\" style=\"width:\(($row[1] | tonumber) / $max * 100)%;background:\($fill)\"></span></span><span>\($row[1] | esc)</span></div>"
+    ] | join("\n")),
+    "</div></figure>",
+    table("Usage thresholds"; ["Percentile", "AI credits", "USD", "Licensed users above threshold"];
+        [$usage[] | .[0:3] + ["\(.[3]) of \($users)"]]),
+    "</section>",
+    (if $verified then
+        "<section><h2>Existing user budgets</h2>"
+        + (if ($user_budgets | length) == 0 then "<p>No active user budgets found.</p>"
+           else table("Active AI credit budgets by user"; ["Login", "Budget (USD)"]; [$user_budgets[] | [.[0], "$\(.[1]).00"]]) end)
+        + "</section><section><h2>Individual user budget suggestions</h2>"
+        + (if ($suggestions | length) == 0 then "<p>No users exceeded their current user budget or, where one is not configured, the suggested Universal budget.</p>"
+           else "<p>Usage exceeds the existing user budget or, if none exists, the suggested Universal budget. Suggested amounts round usage up to the nearest $10.</p>"
+                + table("Recommended budget changes"; ["Login", "AI credits", "Usage (USD)", "Current user budget", "Suggested budget", "Action"]; $suggestions) end)
+        + "</section>"
+      else "" end),
+    "</main><footer><p>Read-only advisory report. One AI credit is approximately $0.01 USD. Code completions are not billed in AI credits.</p>",
+    (if $footer == "" then "" else "<p>\($footer | esc)</p>" end),
+    "</footer></body></html>"
+] | join("\n")
+'
+
+mkdir -p -- "$REPORT_DIR" || err "Could not create report directory: ${REPORT_DIR}"
+_generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+_report_path="${REPORT_DIR}/copilot-budget-advisor-${GITHUB_ENTERPRISE}-${_generated_at//[-:]/}.html"
+_report_tmp=$(mktemp "${REPORT_DIR}/.copilot-budget-advisor.XXXXXX") || err "Could not create a temporary report in ${REPORT_DIR}"
+trap 'rm -f -- "$_report_tmp"' EXIT
+
+jq -nr \
+    --arg enterprise "$GITHUB_ENTERPRISE" --arg generated "$_generated_at" \
+    --arg days "$LOOKBACK_DAYS" --arg window "$_WINDOW_START_LABEL" \
+    --arg users "$_count" --arg total "$_sum" --arg mean "$_mean" \
+    --arg suggested "$_suggested_usd" --arg p75 "$_p75_usd" --arg p95 "$_p95_usd" \
+    --arg current "${_universal_amount:-}" --arg advice "$_universal_advice" \
+    --argjson verified "$_budgets_verified" --arg usage_errors "$_billing_errors" \
+    --rawfile distribution <(printf '%s' "$_distribution") \
+    --rawfile budgets <(printf '%s' "${_user_budgets:-}") \
+    --rawfile recommendations <(printf '%s' "$_recommendations") \
+    --arg name "$BRAND_NAME" --arg title "${BRAND_TITLE:-Copilot Budget Advisor}" \
+    --arg logo "$LOGO_URI" --arg color "$BRAND_COLOR" --arg footer "$BRAND_FOOTER" \
+    --argjson palette "$PALETTE_JSON" --arg theme "$REPORT_THEME_CSS" \
+    --rawfile css <(printf '%s' "$CSS_TEXT") \
+    "$JQ_HTML" > "$_report_tmp" || err "Could not render the HTML budget report"
+mv -f -- "$_report_tmp" "$_report_path" || err "Could not save HTML report: ${_report_path}"
+trap - EXIT
+print_success "Suggested Universal budget: \$${_suggested_usd} per user  (${_suggested} credits)"
+print_success "HTML report written: ${_report_path}"

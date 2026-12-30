@@ -107,6 +107,36 @@ differ from the email domain.
 
 Auto-detects credits per seat from a promo/standard table keyed on plan type and today's date (promo period Jun 1 – Sep 1, 2026); override with `--credits N` or `$CREDITS_PER_SEAT_OVERRIDE`. Credits are pooled enterprise-wide, not per-user buckets. Code completions are not billed in AI credits.
 
+### `github-copilot-budget-advisor`
+
+Reads every page of the enterprise budget list via `gh_api` (Bearer, API
+version `2026-03-10`), following the response's `has_next_page` field. Only
+Universal (`multi_user_customer`) and `user` budgets for `ai_credits` are
+included. Budget expiration dates before today's UTC date are excluded, and
+user budgets match seat logins case-insensitively. If any page fails or the
+results are ambiguous, the advisor warns and shows only usage-based estimates;
+it does not treat an incomplete list as evidence that budgets are absent.
+The advisor never writes budget settings.
+
+The terminal summary and branded HTML report use the same usage thresholds and
+user budget recommendations. The HTML renderer is embedded in the advisor
+script, so no separate template file is required. For the embedded jq renderer
+and custom stylesheet pattern, see the
+[Enterprise License Report](../reporting/github-enterprise-license-report/github-enterprise-license-report.sh).
+The HTML embeds the shared report theme, optional logo, palette, and custom CSS;
+it does not need a web server or external chart library. Custom CSS is loaded
+after the default theme in its own style block so leading `@import` rules remain
+valid. Imported assets may require network access. The script prints the final
+report path under `REPORT_DIR`
+(default `./reports`). The report includes individual GitHub logins and budget
+amounts when verified.
+
+The [advisor validation test](../tests/test_script_validation.bats) renders from
+an isolated copy of the script and its shared runtime files. Set
+`REPORT_TEST_CHROME` to a Chrome executable when running Bats locally to also
+check look-back metadata contrast and narrow-screen overflow with mock data.
+CI enables the browser check on a fresh checkout.
+
 ### `github-enterprise-license-report`
 
 Read-only whole-enterprise license snapshot using `gh_api` and Bearer authentication.

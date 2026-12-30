@@ -1,5 +1,5 @@
 name: 'Copilot Budget Advisor'
-description: 'Analyses per-user GitHub Copilot AI credit consumption over the last 30 days and recommends a Universal budget limit'
+description: 'Generate a branded HTML report comparing existing Copilot AI credit budgets and usage-based recommendations'
 inputs:
   github-token:
     description: 'PAT with read:enterprise and manage_billing:enterprise scopes. Cannot be the built-in GITHUB_TOKEN.'
@@ -11,15 +11,54 @@ inputs:
     description: 'Look-back window in days (1–60)'
     required: false
     default: '30'
+  api-url-prefix:
+    description: 'GitHub API base URL'
+    required: false
+    default: 'https://api.github.com'
+  report-dir:
+    description: 'Directory for the HTML report'
+    required: false
+    default: './reports'
+  brand-logo:
+    description: 'Path to a PNG, JPEG, GIF, or SVG logo embedded in the HTML report'
+    required: false
+  brand-name:
+    description: 'Wordmark text shown above the report title'
+    required: false
+  brand-title:
+    description: 'HTML report title (default: Copilot Budget Advisor)'
+    required: false
+  brand-color:
+    description: 'Hex accent color such as #0969da'
+    required: false
+  brand-footer:
+    description: 'Extra line of text in the report footer'
+    required: false
+  brand-palette:
+    description: 'Comma-separated hex colors for the usage chart'
+    required: false
+  brand-css:
+    description: 'Path to a stylesheet applied after the default report styles'
+    required: false
 runs:
   using: composite
   steps:
-    - name: Analyse Copilot usage and suggest budget
+    - name: Generate Copilot budget advisory report
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GITHUB_ENTERPRISE: ${{ inputs.enterprise }}
+        DAYS: ${{ inputs.days }}
+        API_URL_PREFIX: ${{ inputs.api-url-prefix }}
+        REPORT_DIR: ${{ inputs.report-dir }}
+        BRAND_LOGO: ${{ inputs.brand-logo }}
+        BRAND_NAME: ${{ inputs.brand-name }}
+        BRAND_TITLE: ${{ inputs.brand-title }}
+        BRAND_COLOR: ${{ inputs.brand-color }}
+        BRAND_FOOTER: ${{ inputs.brand-footer }}
+        BRAND_PALETTE: ${{ inputs.brand-palette }}
+        BRAND_CSS: ${{ inputs.brand-css }}
       run: |
         ARGS=()
-        [[ -n "${{ inputs.days }}" ]] && ARGS+=(--days "${{ inputs.days }}")
+        [[ -z "$DAYS" ]] || ARGS+=(--days "$DAYS")
         "${{ github.action_path }}/github-copilot-budget-advisor.sh" "${ARGS[@]}"
