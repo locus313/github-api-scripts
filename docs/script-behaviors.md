@@ -80,7 +80,7 @@ Fetches all repos with internal visibility (paginated) and converts each to priv
 
 ### `github-monthly-issues-report`
 
-Generates an HTML report of issues created in a date range (`MONTH_START`/`MONTH_END`), filtered by a hardcoded label (`Linked [AC]` — edit the script to change). Uses the timeline API to track who applied labels. URL-encodes labels for API calls (e.g., `Linked [AC]` → `Linked%20[AC]`). Outputs to `output.txt`.
+Generates a complete HTML report of non-PR issues created in the inclusive `MONTH_START`/`MONTH_END` date range that currently carry the hardcoded `Linked [AC]` label. Follows REST pagination for issue lists and timeline events, attributing each issue to the most recent matching labeler. Outputs to `REPORT_DIR/issues-report-<timestamp>.html` (`REPORT_DIR` defaults to `./reports`). Issues that no longer carry the label are excluded.
 
 ### `github-organize-stars`
 

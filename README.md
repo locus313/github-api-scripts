@@ -515,7 +515,7 @@ cd org-admin/github-migrate-internal-repos-to-private
 
 **Script:** `reporting/github-monthly-issues-report/github-monthly-issues-report.sh`
 
-Generates HTML-formatted statistics about issues created within a date range, filtered by labels.
+Generates a complete HTML report of non-PR issues created within an inclusive date range that currently carry the hardcoded `Linked [AC]` label. It follows issue and timeline pagination and groups results by issue author and the most recent matching labeler.
 
 **Required variables:**
 ```bash
@@ -526,21 +526,26 @@ export MONTH_START="2025-10-01"
 export MONTH_END="2025-10-31"
 ```
 
+The token needs read access to repository issues and metadata (classic PATs may use the broader `repo` scope).
+
 **Usage:**
+
+Set `REPORT_DIR` to override the output directory (default: `./reports`). The date range is inclusive and uses the UTC calendar date from each issue's `created_at` timestamp.
+
 ```bash
 cd reporting/github-monthly-issues-report
 ./github-monthly-issues-report.sh
 ```
 
 **What it does:**
-- Filters issues by creation date range
-- Filters by label (currently hardcoded to `Linked [AC]`)
-- Uses timeline API to track who applied labels
-- Generates author and contributor statistics
-- Outputs HTML report to `output.txt`
+- Includes issues created between `MONTH_START` and `MONTH_END`, inclusive (UTC calendar dates)
+- Filters by the current `Linked [AC]` label and excludes pull requests
+- Follows pagination for both issue lists and timeline events
+- Attributes each issue to the most recent matching label event
+- Generates a complete, escaped HTML report at `REPORT_DIR/issues-report-<timestamp>.html` (`REPORT_DIR` defaults to `./reports`)
 
 > [!NOTE]
-> This script includes a hardcoded label filter. Edit the script to modify the filter criteria.
+> The label filter is currently hardcoded to `Linked [AC]`. Issues that no longer carry that label are excluded even if the label was present during the reporting period.
 
 ---
 
