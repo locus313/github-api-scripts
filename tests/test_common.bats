@@ -253,6 +253,32 @@ _mock_curl() {
   [ "$output" = "7" ]
 }
 
+@test "get_repo_page_count: reads last page when Link uses query-only page parameter" {
+  _mock_curl 200 'Link: <https://api.github.com/orgs/test/repos?page=5>; rel="last"'
+  run bash -c "
+    export PATH='${MOCK_BIN}:${PATH}'
+    export GITHUB_TOKEN=fake
+    export API_URL_PREFIX=https://api.github.com
+    source '${LIB_PATH}' 2>/dev/null
+    get_repo_page_count 'https://api.github.com/orgs/test/repos'
+  "
+  [ "$status" -eq 0 ]
+  [ "$output" = "5" ]
+}
+
+@test "get_repo_page_count: selects rel=last instead of the final Link entry" {
+  _mock_curl 200 'Link: <https://api.github.com/orgs/test/repos?per_page=100&page=1>; rel="prev", <https://api.github.com/orgs/test/repos?per_page=100&page=3>; rel="next", <https://api.github.com/orgs/test/repos?per_page=100&page=5>; rel="last", <https://api.github.com/orgs/test/repos?per_page=100&page=1>; rel="first"'
+  run bash -c "
+    export PATH='${MOCK_BIN}:${PATH}'
+    export GITHUB_TOKEN=fake
+    export API_URL_PREFIX=https://api.github.com
+    source '${LIB_PATH}' 2>/dev/null
+    get_repo_page_count 'https://api.github.com/orgs/test/repos?per_page=100&page=2'
+  "
+  [ "$status" -eq 0 ]
+  [ "$output" = "5" ]
+}
+
 # ─── gh_api sentinels ─────────────────────────────────────────────────────────
 
 @test "gh_api: returns __404__ on HTTP 404" {
@@ -288,6 +314,20 @@ _mock_curl() {
     [ \"\$result\" = '{\"ok\":true}' ]
   "
   [ "$status" -eq 0 ]
+}
+
+@test "gh_api: returns body without retrying on HTTP 201" {
+  _mock_curl 201 '{"id":123}'
+  run bash -c "export PATH='${MOCK_BIN}:${PATH}'; export GITHUB_TOKEN=fake; export API_URL_PREFIX=https://api.github.com; source '${LIB_PATH}' 2>/dev/null; gh_api '/orgs/test/budgets' -X POST -d '{}'"
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"id":123}' ]
+}
+
+@test "gh_api: succeeds with empty body on HTTP 204" {
+  _mock_curl 204
+  run bash -c "export PATH='${MOCK_BIN}:${PATH}'; export GITHUB_TOKEN=fake; export API_URL_PREFIX=https://api.github.com; source '${LIB_PATH}' 2>/dev/null; gh_api '/orgs/test/budgets/1' -X DELETE"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 # ─── gh_api_paginate ──────────────────────────────────────────────────────────

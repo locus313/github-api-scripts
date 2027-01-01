@@ -151,7 +151,11 @@ get_repo_page_count() {
   local url="$1"
   local pages
   pages=$(curl -s -H "Authorization: token ${GITHUB_TOKEN}" -I "${url}" \
-    | grep -Eo '&page=[0-9]+' | grep -Eo '[0-9]+' | tail -1)
+    | grep -i '^link:' \
+    | grep -Eo '<[^>]*[?&]page=[0-9]+[^>]*>;[[:space:]]*rel="last"' \
+    | grep -Eo '[?&]page=[0-9]+' \
+    | grep -Eo '[0-9]+' \
+    | head -1)
   echo "${pages:-1}"
 }
 
@@ -217,7 +221,7 @@ gh_api() {
     body=$(echo "${body}" | sed '$d')
 
     case "${http_code}" in
-      200) echo "${body}"; return 0 ;;
+      2??) echo "${body}"; return 0 ;;
       404) echo "__404__"; return 0 ;;
       422) echo "__422__"; return 0 ;;
       403|429)
