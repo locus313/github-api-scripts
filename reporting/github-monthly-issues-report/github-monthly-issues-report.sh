@@ -2,9 +2,9 @@
 # =============================================================================
 # github-monthly-issues-report.sh
 #
-# Generates a monthly issues report for a GitHub repository, listing all
-# issues created within a date range that carry the "Linked [AC]" label,
-# grouped by author and contributor.
+# Generates a complete HTML report for issues created in a date range that
+# currently carry the "Linked [AC]" label, grouped by author and most recent
+# matching labeler. Pull requests are excluded.
 #
 # Usage:
 #   export GITHUB_TOKEN=ghp_yourtoken
@@ -15,11 +15,12 @@
 #   ./github-monthly-issues-report.sh
 #
 # Environment variables:
-#   GITHUB_TOKEN    Required. PAT with repo scope
+#   GITHUB_TOKEN    Required. Token with Issues: read (classic PATs may use repo)
 #   ORG             Required. GitHub organization name
 #   REPO            Required. Repository name
 #   MONTH_START     Required. Start of reporting period (YYYY-MM-DD)
 #   MONTH_END       Required. End of reporting period (YYYY-MM-DD)
+#   REPORT_DIR      Optional. Output directory (default: ./reports)
 #   API_URL_PREFIX  Optional. GitHub API base URL (default: https://api.github.com)
 #
 # Requirements:
@@ -53,12 +54,26 @@ require_env_var MONTH_END "Month end date (YYYY-MM-DD)"
 require_command jq
 validate_github_token
 
-# Validate date format to prevent jq filter injection
-if ! [[ "${MONTH_START}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-  err "MONTH_START must be YYYY-MM-DD, got: ${MONTH_START}"
+valid_iso_date() {
+  local candidate="$1"
+  local normalized
+  if is_bsd_date; then
+    normalized=$(date -j -u -f "%Y-%m-%d" "${candidate}" +%Y-%m-%d 2>/dev/null) || return 1
+  else
+    normalized=$(date -u -d "${candidate}" +%Y-%m-%d 2>/dev/null) || return 1
+  fi
+  [[ "${normalized}" == "${candidate}" ]]
+}
+
+# Validate exact calendar dates and chronological order.
+if ! [[ "${MONTH_START}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! valid_iso_date "${MONTH_START}"; then
+  err "MONTH_START must be a valid calendar date in YYYY-MM-DD format, got: ${MONTH_START}"
 fi
-if ! [[ "${MONTH_END}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-  err "MONTH_END must be YYYY-MM-DD, got: ${MONTH_END}"
+if ! [[ "${MONTH_END}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! valid_iso_date "${MONTH_END}"; then
+  err "MONTH_END must be a valid calendar date in YYYY-MM-DD format, got: ${MONTH_END}"
+fi
+if [[ "${MONTH_END}" < "${MONTH_START}" ]]; then
+  err "MONTH_END must be on or after MONTH_START"
 fi
 
 ISSUES_TEMP=$(mktemp)
@@ -66,49 +81,82 @@ trap 'rm -f "${ISSUES_TEMP}"' EXIT
 mkdir -p "${REPORT_DIR}"
 
 repo_issues () {
-  for PAGE in $(seq "$(get_repo_page_count "${API_URL_PREFIX}/repos/${ORG}/${REPO}/issues?state=all&labels=Linked%20[AC]&per_page=100")"); do
-    while IFS= read -r i; do
-      [ -z "${i}" ] && continue
-      ISSUE_PAYLOAD=$(curl -s -H "Authorization: token ${GITHUB_TOKEN}" "${API_URL_PREFIX}/repos/${ORG}/${REPO}/issues/${i}" -H "Accept: application/vnd.github.mercy-preview+json")
-      ISSUE_TIMELINE_PAYLOAD=$(curl -s -H "Authorization: token ${GITHUB_TOKEN}" "${API_URL_PREFIX}/repos/${ORG}/${REPO}/issues/${i}/timeline" -H "Accept: application/vnd.github.mockingbird-preview+json" | jq -r '.[] | select(.label.name=="Linked [AC]" or .label.name=="linked")')
-      
-      ISSUE_AUTHOR=$(echo "${ISSUE_PAYLOAD}" | jq -r .user.login)
-      ISSUE_TITLE=$(echo "${ISSUE_PAYLOAD}" | jq -r .title)
-      ISSUE_HTML_URL=$(echo "${ISSUE_PAYLOAD}" | jq -r .html_url)
+  local issue_list issue_payload issue_number issue_author issue_title issue_url
+  local timeline_events issue_labeled_by
 
-      ISSUE_TIMELINE_LABELED_BY=$(echo "${ISSUE_TIMELINE_PAYLOAD}" | jq -s 'first(.[]| .actor.login)' | jq -r)
+  issue_list=$(gh_api_paginate \
+    "/repos/${ORG}/${REPO}/issues?state=all&labels=Linked%20%5BAC%5D&per_page=100" \
+    '.[]') || err "Could not fetch repository issues"
 
-      jq -n \
-        --arg author "${ISSUE_AUTHOR}" \
-        --arg title "${ISSUE_TITLE}" \
-        --arg url "${ISSUE_HTML_URL}" \
-        --arg contrib "${ISSUE_TIMELINE_LABELED_BY}" \
-        '{"author":$author,"title":$title,"issue_url":$url,"contributor":$contrib}' \
-        >> "${ISSUES_TEMP}"
-    done < <(curl -s -H "Authorization: token ${GITHUB_TOKEN}" "${API_URL_PREFIX}/repos/${ORG}/${REPO}/issues?state=all&labels=Linked%20[AC]&page=${PAGE}&per_page=100" | jq -r --arg s "${MONTH_START}" --arg e "${MONTH_END}" 'map(select(.created_at | . >= ($s+"T00:00") and . <= ($e+"T23:59"))) | sort_by(.number) | .[].number')
-  done
+  while IFS= read -r issue_payload; do
+    [ -z "${issue_payload}" ] && continue
+    if ! jq -e --arg start "${MONTH_START}" --arg end "${MONTH_END}" \
+      '.pull_request == null and (.created_at[0:10] >= $start and .created_at[0:10] <= $end)' \
+      <<< "${issue_payload}" > /dev/null; then
+      continue
+    fi
+
+    issue_number=$(jq -r '.number' <<< "${issue_payload}")
+    issue_author=$(jq -r '.user.login // "Unknown"' <<< "${issue_payload}")
+    issue_title=$(jq -r '.title // ""' <<< "${issue_payload}")
+    issue_url=$(jq -r '.html_url // ""' <<< "${issue_payload}")
+
+    timeline_events=$(gh_api_paginate \
+      "/repos/${ORG}/${REPO}/issues/${issue_number}/timeline?per_page=100" \
+      '.[] | select(.event == "labeled" and .label.name == "Linked [AC]")') \
+      || err "Could not fetch timeline for issue #${issue_number}"
+    issue_labeled_by=$(printf '%s\n' "${timeline_events}" | jq -sr \
+      '[.[]] | sort_by(.created_at) | last.actor.login // "Unknown"')
+
+    jq -n \
+      --arg author "${issue_author}" \
+      --arg title "${issue_title}" \
+      --arg url "${issue_url}" \
+      --arg contrib "${issue_labeled_by}" \
+      '{"author":$author,"title":$title,"issue_url":$url,"contributor":$contrib}' \
+      >> "${ISSUES_TEMP}"
+  done <<< "${issue_list}"
 }
 
-author_json () {
-  AUTHORS=$(cat "${ISSUES_TEMP}" | jq -r '.author' | sort | uniq -c | awk -F " " '{print "{\"author\":""\""\ $2"\""",\"count\":" $1"}"}' | jq -r .author)
-  for AUTHOR in ${AUTHORS}; do
-    TEST_PAYLOAD=$(cat "${ISSUES_TEMP}" | jq -r '.author' | sort | uniq -c | awk -F " " '{print "{\"author\":""\""\ $2"\""",\"count\":" $1"}"}' | jq -r .)
-    TEST_PAYLOAD_AUTHOR=$(echo "${TEST_PAYLOAD}" | jq -r --arg AUTHOR "${AUTHOR}" 'select(.author==$AUTHOR) | .author')
-    TEST_PAYLOAD_AUTHOR_COUNT=$(echo "${TEST_PAYLOAD}" | jq -r --arg AUTHOR "${AUTHOR}" 'select(.author==$AUTHOR) | .count')
-    echo -e "<a href=\"https://github.com/${TEST_PAYLOAD_AUTHOR}\">${TEST_PAYLOAD_AUTHOR}</a> - ${TEST_PAYLOAD_AUTHOR_COUNT}"
-  done | sort -n -k 4,4 -r >> "${OUTPUT_FILE}"
+table_rows () {
+  local field="$1"
+  local issue_count
+  issue_count=$(jq -s 'length' "${ISSUES_TEMP}")
+  if [[ "${issue_count}" -eq 0 ]]; then
+    printf '<tr><td colspan="2">No matching issues</td></tr>\n'
+    return 0
+  fi
+
+  jq -sr --arg field "${field}" '
+    map(.[$field] // "Unknown")
+    | group_by(.)
+    | map({login:.[0],count:length})
+    | sort_by(-.count, .login)
+    | .[]
+    | "<tr><td><a href=\"https://github.com/" + (.login | @uri) + "\">" + (.login | @html) + "</a></td><td>" + (.count | tostring) + "</td></tr>"
+  ' "${ISSUES_TEMP}"
 }
 
-contributor_json () {
-  CONTRIBUTORS=$(cat "${ISSUES_TEMP}" | jq -r '.contributor' | sort | uniq -c | awk -F " " '{print "{\"contributor\":""\""\ $2"\""",\"count\":" $1"}"}' | jq -r .contributor)
-  for CONTRIBUTOR in ${CONTRIBUTORS}; do
-    TEST_PAYLOAD=$(cat "${ISSUES_TEMP}" | jq -r '.contributor' | sort | uniq -c | awk -F " " '{print "{\"contributor\":""\""\ $2"\""",\"count\":" $1"}"}' | jq -r .)
-    TEST_PAYLOAD_CONTRIBUTOR=$(echo "${TEST_PAYLOAD}" | jq -r --arg CONTRIBUTOR "${CONTRIBUTOR}" 'select(.contributor==$CONTRIBUTOR) | .contributor')
-    TEST_PAYLOAD_CONTRIBUTOR_COUNT=$(echo "${TEST_PAYLOAD}" | jq -r --arg CONTRIBUTOR "${CONTRIBUTOR}" 'select(.contributor==$CONTRIBUTOR) | .count')
-    echo -e "<a href=\"https://github.com/${TEST_PAYLOAD_CONTRIBUTOR}\">${TEST_PAYLOAD_CONTRIBUTOR}</a> - ${TEST_PAYLOAD_CONTRIBUTOR_COUNT}"
-  done | sort -n -k 4,4 -r >> "${OUTPUT_FILE}"
+write_report () {
+  local issue_count escaped_repo
+  issue_count=$(jq -s 'length' "${ISSUES_TEMP}")
+  escaped_repo=$(jq -nr --arg org "${ORG}" --arg repo "${REPO}" '($org + "/" + $repo) | @html')
+
+  {
+    printf '%s\n' '<!doctype html>' '<html lang="en">' '<head>'
+    printf '%s\n' '  <meta charset="utf-8">' '  <meta name="viewport" content="width=device-width, initial-scale=1">'
+    printf '  <title>Monthly issue report — %s</title>\n' "${escaped_repo}"
+    printf '%s\n' '</head>' '<body>'
+    printf '  <h1>Monthly issue report for %s</h1>\n' "${escaped_repo}"
+    printf '  <p>Period: %s through %s · Label: <code>Linked [AC]</code> · Issues: %s</p>\n' \
+      "${MONTH_START}" "${MONTH_END}" "${issue_count}"
+    printf '%s\n' '  <h2>Issues by author</h2>' '  <table>' '    <thead><tr><th>Author</th><th>Issue count</th></tr></thead>' '    <tbody>'
+    table_rows author
+    printf '%s\n' '    </tbody>' '  </table>' '  <h2>Issues by labeler</h2>' '  <table>' '    <thead><tr><th>Labeler</th><th>Issue count</th></tr></thead>' '    <tbody>'
+    table_rows contributor
+    printf '%s\n' '    </tbody>' '  </table>' '</body>' '</html>'
+  } > "${OUTPUT_FILE}"
 }
 
 repo_issues
-author_json
-contributor_json
+write_report

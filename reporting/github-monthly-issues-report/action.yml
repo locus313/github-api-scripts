@@ -2,7 +2,7 @@ name: 'Monthly Issues Report'
 description: 'Generate an HTML report of issues created within a date range'
 inputs:
   github-token:
-    description: 'PAT with repo scope'
+    description: 'Token with read access to repository issues and metadata'
     required: false
   org:
     description: 'GitHub organization name'
