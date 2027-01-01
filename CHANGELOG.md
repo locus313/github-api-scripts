@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This changelog is automatically maintained by [Release Please](https://github.com/googleapis/release-please) using [Conventional Commits](https://www.conventionalcommits.org/). Do not edit the versioned sections manually.
 
+## [1.14.1](https://github.com/locus313/github-api-scripts/compare/v1.14.0...v1.14.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* handle successful API statuses and pagination links ([#83](https://github.com/locus313/github-api-scripts/issues/83)) ([25c2408](https://github.com/locus313/github-api-scripts/commit/25c2408f90c2daffd4edcaef9356b524a03aaa9d))
+
 ## [1.14.0](https://github.com/locus313/github-api-scripts/compare/v1.13.0...v1.14.0) (2026-12-30)
 
 
