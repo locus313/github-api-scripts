@@ -163,3 +163,8 @@ Use [Conventional Commits](https://www.conventionalcommits.org/); Release Please
 ## Common Pitfalls
 
 Slug, auth-header, list-separator, URL-encoding, and date pitfalls: "Common Pitfalls" in [`.github/copilot-instructions.md`](.github/copilot-instructions.md). Per-script quirks: [`docs/script-behaviors.md`](docs/script-behaviors.md).
+
+## Shared skills
+
+Source: `@url:https://github.com/mattpocock/skills`.
+In Hermes, call `skill_view` for matching work: `writing-for-agents` (agent docs), `codebase-design` (modules/interfaces), `domain-modeling` (domain models/ADRs), `pr` (PR bodies). No slash commands needed; profile skills update weekly.
